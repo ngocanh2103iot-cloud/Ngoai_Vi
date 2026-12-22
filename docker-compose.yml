@@ -26,3 +26,13 @@ services:
    - /etc/localtime:/etc/localtime:ro 
   depends_on: [mosquitto]
   restart: unless-stopped
+
+ api:
+  build: ./api
+  environment:
+   - MQTT_HOST=mosquitto
+  ports: ["8000:8000"]
+  volumes:
+   - /etc/localtime:/etc/localtime:ro
+  depends_on: [mosquitto]
+  restart: unless-stopped

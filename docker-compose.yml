@@ -1,0 +1,28 @@
+services:
+ mosquitto:
+  image: eclipse-mosquitto:2
+  ports: ["1883:1883"]
+  volumes:
+   - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+  restart: unless-stopped
+
+ reader:
+  build: ./reader
+  devices: ["/dev/ttyESP:/dev/ttyESP"]
+  environment:
+   - SERIAL_PORT=/dev/ttyESP
+   - MQTT_HOST=mosquitto
+  volumes:
+   - /etc/localtime:/etc/localtime:ro
+  depends_on: [mosquitto]
+  restart: unless-stopped
+ 
+ logger:
+  build: ./logger
+  environment:
+   - MQTT_HOST=mosquitto
+  volumes:
+   - ./data:/data                          # file CSV nằm trên Pi, không mất khi xóa container
+   - /etc/localtime:/etc/localtime:ro 
+  depends_on: [mosquitto]
+  restart: unless-stopped

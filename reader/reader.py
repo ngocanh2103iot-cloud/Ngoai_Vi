@@ -59,17 +59,19 @@ def setup_mqtt():
 
 
 def handle_line(line):
+    """Trả về False nếu dòng là rác (có ký tự không giải mã được)."""
     try:
         data = json.loads(line)
     except json.JSONDecodeError:
-        log(f"[text] {line}")   # log boot của ESP32, không phải JSON
-        return
+        log(f"[text] {line}")          # log boot của ESP32 là chữ thường, vẫn hợp lệ
+        return "\ufffd" not in line    # \ufffd = ký tự lỗi khi giải mã sai tốc độ
     if isinstance(data, dict) and "raw" in data:
         log(f"raw={data['raw']:4}  uptime={data.get('uptime')}s")
     else:
-        log(f"{data}")          # ví dụ dòng ack {"ack":"led","value":1}
+        log(f"{data}")
     if mqttc is not None:
         mqttc.publish(TOPIC_DATA, json.dumps(data))
+    return True
 
 
 def main():
@@ -78,12 +80,26 @@ def main():
     while True:
         try:
             with serial.Serial(PORT, BAUD, timeout=1) as s:
+                time.sleep(2)              # chờ chip USB và ESP ổn định sau khi cắm
+                s.baudrate = 9600          # đổi qua lại để ép driver gửi lại
+                s.baudrate = BAUD          # cấu hình tốc độ xuống chip USB
+                s.reset_input_buffer()     # bỏ dữ liệu cũ trong bộ đệm
                 ser = s
-                log(f"Mở {PORT} @{BAUD} (Ctrl+C để thoát)")
+                log(f"Mở {PORT} @{BAUD}")
+                bad = 0
                 while True:
                     line = s.readline().decode("utf-8", errors="replace").strip()
-                    if line:
-                        handle_line(line)
+                    if not line:
+                        continue
+                    if handle_line(line):
+                        bad = 0
+                    else:
+                        bad += 1
+                        if bad >= 3:
+                            log("3 dòng rác liên tiếp → đóng và mở lại cổng")
+                            break          # thoát with → cổng tự đóng → vòng ngoài mở lại
+            ser = None
+            time.sleep(1)
         except serial.SerialException as e:
             ser = None
             log(f"Lỗi serial: {e} → thử lại sau 3s")

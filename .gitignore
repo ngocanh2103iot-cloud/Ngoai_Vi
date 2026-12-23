@@ -2,3 +2,4 @@ data/
 .pio/
 mosquitto/passwd
 .venv/
+mosquitto/bridge.conf

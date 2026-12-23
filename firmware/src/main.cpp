@@ -1,52 +1,59 @@
 #include <Arduino.h>
-#include <DHT.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <ArduinoJson.h>
 
-// Cấm GPIO6-11 (nối flash SPI -> treo, watchdog reset liên tục)
-// và GPIO34-39 (chỉ input, DHT cần kéo chân xuống).
-#define DHT22_PIN 5
-#if (DHT22_PIN >= 6 && DHT22_PIN <= 11) || DHT22_PIN >= 34
-#error "GPIO6-11 noi flash, GPIO34-39 chi input: chon chan DHT khac"
-#endif
-
-const int LED_PIN = 2;      // LED có sẵn trên board ESP32 DevKit
-unsigned long last = 0;
-unsigned long seq = 0;      // tăng mỗi khung, kể cả khung lỗi
+LiquidCrystal_I2C lcd(0x27, 16, 2);   // địa chỉ thường là 0x27 hoặc 0x3F, quét I2C nếu không hiện
 String buf;
-DHT dht22(DHT22_PIN, DHT22);
+unsigned long lastHb = 0;
+
+void ack(const char* cmd, const char* err = nullptr) {
+  if (err) Serial.printf("{\"dev\":\"esp-lcd\",\"ack\":\"%s\",\"err\":\"%s\"}\n", cmd, err);
+  else     Serial.printf("{\"dev\":\"esp-lcd\",\"ack\":\"%s\"}\n", cmd);
+}
+
+void handle(const String& line) {
+  JsonDocument doc;
+  if (deserializeJson(doc, line)) { Serial.println("{\"dev\":\"esp-lcd\",\"err\":\"bad_json\"}"); return; }
+  const char* cmd = doc["cmd"] | "";
+
+  if (!strcmp(cmd, "text")) {
+    int row = doc["line"] | -1;
+    if (row < 0 || row > 1) return ack(cmd, "line");
+    char out[17];
+    snprintf(out, sizeof(out), "%-16.16s", doc["value"] | "");   // điền dấu cách cho đủ 16
+    lcd.setCursor(0, row); lcd.print(out); ack(cmd);
+  } else if (!strcmp(cmd, "print")) {
+    int row = doc["row"] | -1, col = doc["col"] | -1;
+    if (row < 0 || row > 1 || col < 0 || col > 15) return ack(cmd, "pos");
+    lcd.setCursor(col, row); lcd.print((const char*)(doc["value"] | "")); ack(cmd);
+  } else if (!strcmp(cmd, "clear")) {
+    lcd.clear(); ack(cmd);
+  } else if (!strcmp(cmd, "backlight")) {
+    (doc["value"] | 1) ? lcd.backlight() : lcd.noBacklight(); ack(cmd);
+  } else {
+    ack(cmd, "unknown_cmd");
+  }
+}
 
 void setup() {
   Serial.begin(115200);
-  pinMode(LED_PIN, OUTPUT);
-  dht22.begin();
+  Serial.println("{\"dev\":\"esp-lcd\",\"stage\":\"serial_ready\"}");
+  lcd.init();
+  Serial.println("{\"dev\":\"esp-lcd\",\"stage\":\"lcd_init_done\"}");
+  lcd.backlight();
+  lcd.setCursor(0, 0); lcd.print("esp-lcd ready");
+  Serial.println("{\"dev\":\"esp-lcd\",\"stage\":\"setup_done\"}");
 }
 
 void loop() {
-  // 1) Mỗi 2 giây gửi một khung JSON đọc DHT22 (cảm biến cần >= 2 s giữa 2 lần đọc)
-  if (millis() - last >= 2000) {
-    last = millis();
-    float t = dht22.readTemperature(false, true);  // force: bỏ cache 2 s của thư viện
-    float h = dht22.readHumidity();                // dùng lại mẫu vừa đọc ở trên
-    // Lỗi đọc trả NaN; in thẳng "nan" sẽ không phải JSON hợp lệ
-    if (isnan(t) || isnan(h)) {
-      Serial.printf("{\"dev\":\"esp-dht22\",\"seq\":%lu,\"err\":\"read_fail\"}\n", seq++);
-    } else {
-      Serial.printf("{\"dev\":\"esp-dht22\",\"seq\":%lu,\"temp\":%.1f,\"hum\":%.1f}\n", seq++, t, h);
-    }
+  if (millis() - lastHb >= 5000) {                 // heartbeat để Pi biết ESP này là ai
+    lastHb = millis();
+    Serial.println("{\"dev\":\"esp-lcd\",\"hb\":1}");
   }
-
-  // 2) Nhận lệnh dạng {"cmd":"led","value":1}
   while (Serial.available()) {
     char c = Serial.read();
-    if (c == '\n') {
-      if (buf.indexOf("\"led\"") >= 0) {
-        int v = buf.indexOf("\"value\":1") >= 0 ? 1 : 0;
-        digitalWrite(LED_PIN, v);
-        Serial.printf("{\"ack\":\"led\",\"value\":%d}\n", v);
-      }
-      buf = "";
-    } else if (c != '\r') {           // bỏ '\r' khi terminal gửi CRLF
-      if (buf.length() >= 128) buf = "";  // chặn tràn RAM khi không có '\n'
-      buf += c;
-    }
+    if (c == '\n') { buf.trim(); if (buf.length()) handle(buf); buf = ""; }
+    else if (buf.length() < 256) buf += c;          // chặn dòng quá dài
   }
 }

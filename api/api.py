@@ -1,46 +1,104 @@
-"""api: nhận lệnh JSON qua HTTP hoặc từ Cloud (cloud/cmd), kiểm tra hợp lệ, gửi xuống ESP."""
+"""api: nhận lệnh JSON qua HTTP hoặc từ Cloud (cloud/cmd), kiểm tra hợp lệ, gửi xuống đúng ESP."""
 import json
 import os
 from datetime import datetime
-from typing import Literal
+from pathlib import Path
 
 import paho.mqtt.client as mqtt
-from fastapi import FastAPI
-from pydantic import BaseModel, Field, ValidationError
+import yaml
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 MQTT_HOST = os.getenv("MQTT_HOST", "mosquitto")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
-TOPIC_CMD = os.getenv("TOPIC_CMD", "cmd/esp")
 TOPIC_CLOUD = os.getenv("TOPIC_CLOUD", "cloud/cmd")
+GATEWAY = "gateway"
+
+TYPES = {"int": int, "str": str}
+RULE_KEYS = {"int": {"type", "min", "max"}, "str": {"type", "max_len"}}
+
+
+def load_commands(text):
+    """Đọc commands.yaml; khai sai thì dừng ngay khi khởi động thay vì bỏ sót giới hạn."""
+    commands = {cmd: params or {} for cmd, params in yaml.safe_load(text).items()}
+    for cmd, params in commands.items():
+        for name, rule in params.items():
+            if rule.get("type") not in TYPES or rule.keys() - RULE_KEYS[rule["type"]]:
+                raise ValueError(f"commands.yaml: {cmd}.{name} khai sai: {rule}")
+    return commands
+
+
+COMMANDS = load_commands(Path(__file__).with_name("commands.yaml").read_text(encoding="utf-8"))
+
+
+def check_param(name, value, rule):
+    if type(value) is not TYPES[rule["type"]]:   # so đúng kiểu: True không phải int
+        raise ValueError(f"{name} phải là {rule['type']}")
+    if "min" in rule and value < rule["min"] or "max" in rule and value > rule["max"]:
+        raise ValueError(f"{name} ngoài khoảng cho phép")
+    if "max_len" in rule and len(value) > rule["max_len"]:
+        raise ValueError(f"{name} dài quá {rule['max_len']} ký tự")
 
 
 class Command(BaseModel):
-    cmd: Literal["led"]               # chỉ chấp nhận lệnh có trong danh sách
-    value: int = Field(ge=0, le=1)    # LED chỉ nhận 0 hoặc 1
+    model_config = ConfigDict(extra="allow")   # tham số của lệnh, kiểm tra theo COMMANDS
+    dev: str = Field(pattern=r"^[a-z0-9-]{1,32}$")
+    cmd: str
+
+    @model_validator(mode="after")
+    def check_params(self):
+        rules = COMMANDS.get(self.cmd)
+        if rules is None:
+            raise ValueError(f"lệnh không được hỗ trợ, chỉ có: {', '.join(COMMANDS)}")
+        if self.model_extra.keys() != rules.keys():
+            raise ValueError(f"{self.cmd} cần đúng các tham số: {list(rules)}")
+        for name, rule in rules.items():
+            check_param(name, self.model_extra[name], rule)
+        return self
+
+
+status = {}  # dev → "online"/"offline", lấy từ status/+
 
 
 def log(msg):
     print(f"{datetime.now():%H:%M:%S}  {msg}", flush=True)
 
 
+def is_online(dev):
+    # gateway chết thì status của thiết bị không còn được cập nhật
+    return status.get(dev) == "online" and status.get(GATEWAY) == "online"
+
+
+def esp_payload(c: Command):
+    return json.dumps(c.model_dump(exclude={"dev"}), separators=(",", ":"))
+
+
 def forward(c: Command, source: str):
-    """Gửi lệnh đã hợp lệ xuống ESP. source = 'http' hoặc 'cloud'."""
-    payload = json.dumps(c.model_dump(), separators=(",", ":"))
-    info = mqttc.publish(TOPIC_CMD, payload)
-    log(f"[{source}] → {TOPIC_CMD}: {payload}")
+    """Gửi lệnh đã hợp lệ xuống ESP; trả None nếu thiết bị offline. source = 'http' hoặc 'cloud'."""
+    if not is_online(c.dev):
+        log(f"[{source}] TỪ CHỐI: {c.dev} đang offline")
+        return None
+    payload = esp_payload(c)
+    info = mqttc.publish(f"cmd/{c.dev}", payload)
+    log(f"[{source}] → cmd/{c.dev}: {payload}")
     return payload, info.rc == mqtt.MQTT_ERR_SUCCESS
 
 
 def on_connect(client, userdata, flags, reason_code, properties):
-    log(f"MQTT kết nối {MQTT_HOST}:{MQTT_PORT} ({reason_code}), nghe {TOPIC_CLOUD}")
-    client.subscribe(TOPIC_CLOUD)
+    log(f"MQTT kết nối {MQTT_HOST}:{MQTT_PORT} ({reason_code}), nghe {TOPIC_CLOUD}, status/+")
+    status.clear()   # broker gửi lại toàn bộ tin retain sau khi subscribe
+    client.subscribe([(TOPIC_CLOUD, 0), ("status/+", 0)])
 
 
 def on_message(client, userdata, msg):
+    if msg.topic.startswith("status/"):
+        status[msg.topic.removeprefix("status/")] = msg.payload.decode("utf-8", errors="replace")
+        return
     try:
         c = Command.model_validate_json(msg.payload)   # cùng bộ kiểm tra với HTTP
     except ValidationError as e:
-        log(f"[cloud] TỪ CHỐI {msg.payload!r}: {e.error_count()} lỗi")
+        reasons = "; ".join(err["msg"] for err in e.errors())
+        log(f"[cloud] TỪ CHỐI {msg.payload!r}: {reasons}")
         return
     forward(c, "cloud")
 
@@ -59,7 +117,16 @@ def health():
     return {"mqtt_connected": mqttc.is_connected()}
 
 
+@app.get("/devices")
+def devices():
+    return [{"dev": dev, "status": "online" if is_online(dev) else "offline"}
+            for dev in sorted(status.copy()) if dev != GATEWAY]
+
+
 @app.post("/cmd")
 def send_cmd(c: Command):
-    payload, ok = forward(c, "http")
+    result = forward(c, "http")
+    if result is None:
+        raise HTTPException(409, f"{c.dev} đang offline")
+    payload, ok = result
     return {"sent": payload, "ok": ok}

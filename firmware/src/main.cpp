@@ -28,9 +28,9 @@ void loop() {
     float h = dht22.readHumidity();                // dùng lại mẫu vừa đọc ở trên
     // Lỗi đọc trả NaN; in thẳng "nan" sẽ không phải JSON hợp lệ
     if (isnan(t) || isnan(h)) {
-      Serial.printf("{\"dev\":\"esp-dht\",\"seq\":%lu,\"err\":\"read_fail\"}\n", seq++);
+      Serial.printf("{\"dev\":\"esp-dht22\",\"seq\":%lu,\"err\":\"read_fail\"}\n", seq++);
     } else {
-      Serial.printf("{\"dev\":\"esp-dht\",\"seq\":%lu,\"temp\":%.1f,\"hum\":%.1f}\n", seq++, t, h);
+      Serial.printf("{\"dev\":\"esp-dht22\",\"seq\":%lu,\"temp\":%.1f,\"hum\":%.1f}\n", seq++, t, h);
     }
   }
 

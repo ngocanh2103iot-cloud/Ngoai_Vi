@@ -9,13 +9,17 @@ services:
   restart: unless-stopped
 
  reader:
-  build: ./reader
-  image: glitchyspider4662/ngoaivi-reader:${READER_TAG:-1.0}
-  devices: ["/dev/ttyESP:/dev/ttyESP"]
+  image: glitchyspider4662/ngoaivi-reader:${READER_TAG:-2.0}
+  build:
+   context: ./reader
+   args:
+    APP_VERSION: ${READER_TAG:-2.0}
+  device_cgroup_rules: ['c 188:* rmw', 'c 166:* rmw']   # 188 = ttyUSB, 166 = ttyACM
   environment:
-   - SERIAL_PORT=/dev/ttyESP
    - MQTT_HOST=mosquitto
+   - EXTRA_PORTS=${EXTRA_PORTS:-}          # cổng của tools/fake_esp.py khi thử không có ESP
   volumes:
+   - /dev:/dev                             # thấy cổng cắm nóng; quyền mở do cgroup ở trên giới hạn
    - /etc/localtime:/etc/localtime:ro
   depends_on: [mosquitto]
   restart: unless-stopped

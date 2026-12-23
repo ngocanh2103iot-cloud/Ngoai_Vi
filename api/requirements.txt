@@ -1,3 +1,4 @@
 fastapi
 uvicorn
 paho-mqtt>=2.0
+pyyaml

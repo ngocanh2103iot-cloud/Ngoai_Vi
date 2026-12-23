@@ -1,0 +1,4 @@
+-r reader/requirements.txt
+-r api/requirements.txt
+pytest
+httpx

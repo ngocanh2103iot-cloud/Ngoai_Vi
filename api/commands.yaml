@@ -1,0 +1,8 @@
+# Lệnh hợp lệ gửi xuống ESP. Mọi tham số khai ở đây đều bắt buộc, tham số lạ bị từ chối.
+# type: int (min, max) hoặc str (max_len)
+led:
+  value: {type: int, min: 0, max: 1}
+text:
+  line: {type: int, min: 0, max: 7}
+  value: {type: str, max_len: 21}
+clear: {}

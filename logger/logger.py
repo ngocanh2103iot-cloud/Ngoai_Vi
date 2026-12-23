@@ -27,15 +27,17 @@ def on_message(client, userdata, msg):
     except json.JSONDecodeError:
         log(f"Bỏ qua tin không phải JSON: {msg.payload!r}")
         return
-    if not isinstance(data, dict) or "raw" not in data:
-        return  # ví dụ dòng ack của ESP, không ghi vào CSV
+    if not isinstance(data, dict) or "ack" in data:
+        return  # bỏ qua dòng xác nhận lệnh
     new_file = not os.path.exists(CSV_PATH)
     with open(CSV_PATH, "a", newline="") as f:
         w = csv.writer(f)
         if new_file:
-            w.writerow(["time", "raw", "uptime"])
-        w.writerow([datetime.now().isoformat(timespec="seconds"), data["raw"], data.get("uptime")])
-    log(f"Ghi: raw={data['raw']} uptime={data.get('uptime')}")
+            w.writerow(["time", "dev", "data"])
+        dev = data.pop("dev", "unknown")
+        w.writerow([datetime.now().isoformat(timespec="seconds"), dev,
+                    json.dumps(data, separators=(",", ":"))])
+    log(f"Ghi [{dev}]: {data}")
 
 
 client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="logger")

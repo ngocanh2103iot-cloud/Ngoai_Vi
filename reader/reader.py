@@ -75,6 +75,7 @@ def handle_line(line):
 
 
 def main():
+    log(f"reader phiên bản {os.getenv('APP_VERSION', 'dev')}")
     global ser
     setup_mqtt()
     while True:

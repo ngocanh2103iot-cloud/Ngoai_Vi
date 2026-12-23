@@ -15,20 +15,32 @@ TOPIC_CLOUD = os.getenv("TOPIC_CLOUD", "cloud/cmd")
 GATEWAY = "gateway"
 
 TYPES = {"int": int, "str": str}
-RULE_KEYS = {"int": {"type", "min", "max"}, "str": {"type", "max_len"}}
+LIMITS = {"int": {"min": int, "max": int}, "str": {"max_len": int, "ascii": bool}}
 
 
-def load_commands(text):
-    """Đọc commands.yaml; khai sai thì dừng ngay khi khởi động thay vì bỏ sót giới hạn."""
-    commands = {cmd: params or {} for cmd, params in yaml.safe_load(text).items()}
-    for cmd, params in commands.items():
-        for name, rule in params.items():
-            if rule.get("type") not in TYPES or rule.keys() - RULE_KEYS[rule["type"]]:
-                raise ValueError(f"commands.yaml: {cmd}.{name} khai sai: {rule}")
-    return commands
+def log(msg):
+    print(f"{datetime.now():%H:%M:%S}  {msg}", flush=True)
 
 
-COMMANDS = load_commands(Path(__file__).with_name("commands.yaml").read_text(encoding="utf-8"))
+def load_commands(path):
+    """Đọc commands.yaml thành {dev: {lệnh: {tham số: quy tắc}}}; file hỏng → {} (từ chối mọi lệnh)."""
+    try:
+        commands = {dev: {cmd: params or {} for cmd, params in (cmds or {}).items()}
+                    for dev, cmds in yaml.safe_load(path.read_text(encoding="utf-8")).items()}
+        for dev, cmds in commands.items():
+            for cmd, params in cmds.items():
+                for name, rule in params.items():
+                    limits = LIMITS.get(rule.get("type"))
+                    if limits is None or any(type(v) is not limits.get(k)
+                                             for k, v in rule.items() if k != "type"):
+                        raise ValueError(f"{dev}.{cmd}.{name} khai sai: {rule}")
+        return commands
+    except Exception as e:  # sai kiểu nào cũng không được làm api chết hoặc bỏ sót giới hạn
+        log(f"LỖI {path.name}: {type(e).__name__}: {e} → từ chối mọi lệnh")
+        return {}
+
+
+COMMANDS = load_commands(Path(__file__).with_name("commands.yaml"))
 
 
 def check_param(name, value, rule):
@@ -38,6 +50,8 @@ def check_param(name, value, rule):
         raise ValueError(f"{name} ngoài khoảng cho phép")
     if "max_len" in rule and len(value) > rule["max_len"]:
         raise ValueError(f"{name} dài quá {rule['max_len']} ký tự")
+    if rule.get("ascii") and not (value.isascii() and value.isprintable()):   # 0x20-0x7E
+        raise ValueError(f"{name} chỉ được chứa ký tự ASCII in được")
 
 
 class Command(BaseModel):
@@ -47,9 +61,12 @@ class Command(BaseModel):
 
     @model_validator(mode="after")
     def check_params(self):
-        rules = COMMANDS.get(self.cmd)
+        cmds = COMMANDS.get(self.dev)
+        if cmds is None:
+            raise ValueError(f"commands.yaml không khai thiết bị {self.dev}")
+        rules = cmds.get(self.cmd)
         if rules is None:
-            raise ValueError(f"lệnh không được hỗ trợ, chỉ có: {', '.join(COMMANDS)}")
+            raise ValueError(f"{self.dev} không hỗ trợ lệnh này, chỉ có: {', '.join(cmds)}")
         if self.model_extra.keys() != rules.keys():
             raise ValueError(f"{self.cmd} cần đúng các tham số: {list(rules)}")
         for name, rule in rules.items():
@@ -58,10 +75,6 @@ class Command(BaseModel):
 
 
 status = {}  # dev → "online"/"offline", lấy từ status/+
-
-
-def log(msg):
-    print(f"{datetime.now():%H:%M:%S}  {msg}", flush=True)
 
 
 def is_online(dev):

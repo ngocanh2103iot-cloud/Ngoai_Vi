@@ -13,9 +13,22 @@ ESP đã thực hiện hay chưa thì xem `ack/<dev>`.
 
 ## Thêm lệnh
 
-Sửa [`commands.yaml`](commands.yaml) rồi `docker compose up -d --build api`. Kiểu `int` dùng `min`, `max`;
-kiểu `str` dùng `max_len`. Mọi tham số khai báo đều bắt buộc, tham số lạ bị từ chối. File khai sai thì
-api dừng ngay khi khởi động.
+Sửa [`commands.yaml`](commands.yaml) rồi `docker compose up -d --build api`. File có ba cấp: thiết bị → lệnh →
+tham số.
+
+```yaml
+esp-lcd:
+  text:
+    line:  {type: int, min: 0, max: 1}
+    value: {type: str, max_len: 16, ascii: true}
+  clear: {}
+```
+
+- `int`: `min`, `max`. `str`: `max_len`, `ascii` (`true` = chỉ ký tự 0x20-0x7E).
+- Mọi tham số khai báo đều bắt buộc, tham số lạ bị từ chối.
+- Thiết bị không có trong file, hoặc lệnh không thuộc thiết bị đó → 422.
+- File thiếu, sai cú pháp hoặc khai sai quy tắc: api vẫn chạy, ghi log `LỖI commands.yaml` và từ chối
+  **mọi** lệnh.
 
 ## Dockerfile
 
@@ -37,4 +50,4 @@ curl localhost:8000/cmd -H 'content-type: application/json' -d '{"dev":"esp-dht"
 
 - Thiết bị online khi cả `status/<dev>` và `status/gateway` đều là `online`.
 - So kiểu nghiêm ngặt: `"1"` và `true` không được nhận thay cho `1`.
-- `commands.yaml` là danh sách chung: api không biết ESP nào hỗ trợ lệnh nào.
+- Kiểm tra lệnh trước, trạng thái sau: lệnh sai tới thiết bị offline trả 422, không phải 409.

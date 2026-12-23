@@ -4,3 +4,4 @@ mosquitto/passwd
 .venv/
 mosquitto/bridge.conf
 __pycache__/
+.env

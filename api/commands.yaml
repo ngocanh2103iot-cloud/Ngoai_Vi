@@ -1,8 +1,32 @@
-# Lệnh hợp lệ gửi xuống ESP. Mọi tham số khai ở đây đều bắt buộc, tham số lạ bị từ chối.
-# type: int (min, max) hoặc str (max_len)
-led:
-  value: {type: int, min: 0, max: 1}
-text:
-  line: {type: int, min: 0, max: 7}
-  value: {type: str, max_len: 21}
-clear: {}
+# Danh sách lệnh hợp lệ theo từng thiết bị.
+# Cấp 1: tên thiết bị, trùng với trường "dev" mà ESP gửi lên
+# Cấp 2: tên lệnh
+# Cấp 3: tham số; mọi tham số khai ở đây là bắt buộc, tham số lạ bị từ chối
+#   int: min, max      str: max_len, ascii (true = chỉ ký tự ASCII in được)
+
+esp-lcd:
+  text:
+    line:  {type: int, min: 0, max: 1}
+    value: {type: str, max_len: 16, ascii: true}
+  print:
+    row:   {type: int, min: 0, max: 1}
+    col:   {type: int, min: 0, max: 15}
+    value: {type: str, max_len: 16, ascii: true}
+  clear: {}
+  backlight:
+    value: {type: int, min: 0, max: 1}
+
+esp-dht:
+  led:
+    value: {type: int, min: 0, max: 1}
+
+esp-adc:
+  led:
+    value: {type: int, min: 0, max: 1}
+
+# Khi dùng OLED thay LCD, bỏ dấu # ở khối dưới:
+# esp-oled:
+#   text:
+#     line:  {type: int, min: 0, max: 7}
+#     value: {type: str, max_len: 21}
+#   clear: {}

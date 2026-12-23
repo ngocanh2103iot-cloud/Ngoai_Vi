@@ -3,13 +3,17 @@
 Giao thức: docs/protocol.md. Biến môi trường:
   PORT_GLOBS     mẫu cổng cần quét (mặc định /dev/ttyUSB*,/dev/ttyACM*)
   EXTRA_PORTS    cổng thêm, cách nhau dấu phẩy (dùng cho tools/fake_esp.py)
+  ESP_GID        GID nhóm "esp" trên host (mặc định 2000)
+  REQUIRE_ESP_GROUP  true (mặc định) = chỉ mở cổng thuộc nhóm esp; false = không kiểm tra
   SCAN_INTERVAL  số giây giữa hai lần quét (mặc định 2)
   BAUD           mặc định 115200
   MQTT_HOST      địa chỉ broker; để trống = chỉ in ra màn hình
   MQTT_PORT      mặc định 1883
 """
 
+import errno
 import glob
+import grp
 import json
 import os
 import re
@@ -30,6 +34,9 @@ def env_list(name, default):
 
 PORT_GLOBS = env_list("PORT_GLOBS", "/dev/ttyUSB*,/dev/ttyACM*")
 EXTRA_PORTS = env_list("EXTRA_PORTS", "")
+ESP_GID = int(os.getenv("ESP_GID", "2000"))
+# chỉ "false" mới tắt: gõ sai thì vẫn kiểm tra
+REQUIRE_ESP_GROUP = os.getenv("REQUIRE_ESP_GROUP", "true").strip().lower() != "false"
 SCAN_INTERVAL = float(os.getenv("SCAN_INTERVAL", "2"))
 BAUD = int(os.getenv("BAUD", "115200"))
 MQTT_HOST = os.getenv("MQTT_HOST", "")
@@ -46,7 +53,8 @@ mqttc = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="reader")
 
 
 def log(msg, port="-", dev=GATEWAY):
-    print(f"{datetime.now():%H:%M:%S}  [{port}|{dev or '?'}] {msg}", flush=True)
+    tag = f"{port}|{dev or '?'}" if dev != "" else port  # "" = cổng không được mở
+    print(f"{datetime.now():%H:%M:%S}  [{tag}] {msg}", flush=True)
 
 
 def _reject_constant(name):
@@ -105,20 +113,32 @@ def release(link):
             link.dev = None
 
 
+def port_name(path):
+    # nằm trong topic nên không được chứa "/": /dev/pts/3 → pts-3
+    return path.removeprefix("/dev/").replace("/", "-")
+
+
 class Link(threading.Thread):
     """Một cổng serial, chạy trong thread riêng."""
 
     def __init__(self, path):
-        # tên cổng nằm trong topic nên không được chứa "/": /dev/pts/3 → pts-3
-        super().__init__(name=path.removeprefix("/dev/").replace("/", "-"), daemon=True)
+        super().__init__(name=port_name(path), daemon=True)
         self.path = path
         self.dev = None
         self.ser = None
         self.lock = threading.Lock()  # bảo vệ self.ser giữa thread MQTT và thread đọc
         self.stop = threading.Event()
+        self.denied = False  # đã log lỗi thiếu quyền, chưa mở lại được
 
     def log(self, msg):
         log(msg, self.name, self.dev)
+
+    def close(self):
+        """Yêu cầu thread đóng cổng ngay, không đợi hết timeout đọc."""
+        self.stop.set()
+        with self.lock:
+            if self.ser:
+                self.ser.cancel_read()
 
     def run(self):
         while not self.stop.is_set():
@@ -126,11 +146,15 @@ class Link(threading.Thread):
             try:
                 self.session()
             except (OSError, termios.error) as e:  # SerialException là OSError
-                self.log(f"Lỗi serial: {e}")
+                # pyserial bọc PermissionError thành SerialException, chỉ giữ lại errno
+                if e.args[0] not in (errno.EACCES, errno.EPERM):
+                    self.log(f"Lỗi serial: {e}")
+                elif not self.denied:
+                    self.denied = True
+                    self.log("không đủ quyền mở cổng (kiểm tra nhóm và mode của cổng), "
+                             f"sẽ tự thử lại: {e}")
                 delay = 3
             finally:
-                with self.lock:
-                    self.ser = None
                 release(self)
             self.stop.wait(delay)
         self.log("Đã đóng cổng")
@@ -138,6 +162,7 @@ class Link(threading.Thread):
     def session(self):
         """Mở cổng và đọc tới khi được yêu cầu dừng, gặp lỗi hoặc nhận quá nhiều rác."""
         with serial.Serial(self.path, BAUD, timeout=1, write_timeout=2) as s:
+            self.denied = False
             self.stop.wait(2)  # chờ chip USB và ESP ổn định sau khi cắm
             s.baudrate = 9600  # đổi qua lại để ép driver gửi lại
             s.baudrate = BAUD  # cấu hình tốc độ xuống chip USB
@@ -145,19 +170,26 @@ class Link(threading.Thread):
             with self.lock:
                 self.ser = s
             self.log(f"Đã mở cổng @{BAUD}")
-            bad = 0
-            buf = b""
-            while not self.stop.is_set():
-                buf += s.readline(MAX_LINE + 1 - len(buf))
-                if not buf.endswith(b"\n") and len(buf) <= MAX_LINE:
-                    continue  # hết timeout giữa dòng: đợi phần còn lại
-                line, buf = buf.decode("utf-8", errors="replace").strip(), b""
-                if not line:
-                    continue
-                bad = 0 if self.handle_line(line) else bad + 1
-                if bad >= MAX_BAD:
-                    self.log(f"{MAX_BAD} dòng rác liên tiếp → đóng và mở lại cổng")
-                    return
+            try:
+                self.read_loop(s)
+            finally:
+                with self.lock:
+                    self.ser = None  # trước khi cổng đóng, để thread khác không dùng cổng đã đóng
+
+    def read_loop(self, s):
+        bad = 0
+        buf = b""
+        while not self.stop.is_set():
+            buf += s.readline(MAX_LINE + 1 - len(buf))
+            if not buf.endswith(b"\n") and len(buf) <= MAX_LINE:
+                continue  # hết timeout giữa dòng: đợi phần còn lại
+            line, buf = buf.decode("utf-8", errors="replace").strip(), b""
+            if not line:
+                continue
+            bad = 0 if self.handle_line(line) else bad + 1
+            if bad >= MAX_BAD:
+                self.log(f"{MAX_BAD} dòng rác liên tiếp → đóng và mở lại cổng")
+                return
 
     def handle_line(self, line):
         """Trả về False nếu dòng là rác."""
@@ -213,14 +245,54 @@ def on_message(client, userdata, msg):
 
 
 def scan_ports():
+    """Trả về (tập cổng được phép mở, {cổng bị bỏ qua: gid})."""
     paths = [p for g in PORT_GLOBS for p in glob.glob(g)]
     paths += [p for p in EXTRA_PORTS if os.path.exists(p)]
-    return {os.path.realpath(p) for p in paths}  # symlink và cổng thật chỉ mở một lần
+    allowed, skipped = set(), {}
+    for path in {os.path.realpath(p) for p in paths}:  # symlink và cổng thật chỉ mở một lần
+        try:
+            gid = os.stat(path).st_gid
+        except OSError:
+            continue  # vừa bị rút
+        if not REQUIRE_ESP_GROUP or gid == ESP_GID:
+            allowed.add(path)
+        else:
+            skipped[path] = gid
+    return allowed, skipped
+
+
+def group_name(gid):
+    try:
+        return grp.getgrgid(gid).gr_name
+    except KeyError:
+        return str(gid)
+
+
+def scan(links, skipped):
+    """Một lần quét: đóng cổng mất hoặc bị thu hồi, mở cổng mới. Cập nhật links và skipped."""
+    allowed, now_skipped = scan_ports()
+    for path, gid in sorted(now_skipped.items()):
+        if path in links:
+            links[path].log("quyền bị thu hồi (không còn thuộc nhóm esp) → đóng cổng")
+        elif skipped.get(path) != gid:
+            log(f"bỏ qua: cổng thuộc nhóm {group_name(gid)}, không phải esp",
+                port_name(path), dev="")
+    skipped.clear()
+    skipped.update(now_skipped)
+    for path, link in list(links.items()):
+        if path not in allowed or not link.is_alive():
+            link.close()
+            del links[path]
+    for path in sorted(allowed - links.keys()):
+        links[path] = Link(path)
+        links[path].log("Phát hiện cổng mới")
+        links[path].start()
 
 
 def main():
     log(f"reader phiên bản {os.getenv('APP_VERSION', 'dev')}, "
-        f"quét {PORT_GLOBS + EXTRA_PORTS} mỗi {SCAN_INTERVAL:g}s")
+        f"quét {PORT_GLOBS + EXTRA_PORTS} mỗi {SCAN_INTERVAL:g}s, "
+        f"ESP_GID={ESP_GID}, REQUIRE_ESP_GROUP={str(REQUIRE_ESP_GROUP).lower()}")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # docker stop
     mqttc.on_connect = on_connect
     mqttc.on_message = on_message
@@ -230,22 +302,17 @@ def main():
         mqttc.loop_start()  # chạy nền, tự kết nối lại nếu broker chưa sẵn sàng
     else:
         log("MQTT_HOST trống → chỉ in ra màn hình")
-    links = {}
+    links, skipped = {}, {}
     try:
+        scan(links, skipped)
+        log(f"Lần quét đầu: được phép {[port_name(p) for p in sorted(links)]}, "
+            f"bỏ qua {[port_name(p) for p in sorted(skipped)]}")
         while True:
-            found = scan_ports()
-            for path, link in list(links.items()):
-                if path not in found or not link.is_alive():
-                    link.stop.set()
-                    del links[path]
-            for path in sorted(found - links.keys()):
-                links[path] = Link(path)
-                links[path].log("Phát hiện cổng mới")
-                links[path].start()
             time.sleep(SCAN_INTERVAL)
+            scan(links, skipped)
     finally:
         for link in links.values():
-            link.stop.set()
+            link.close()
         for link in links.values():
             link.join(timeout=3)
         set_status(GATEWAY, "offline")  # ngắt chủ động thì broker không gửi Last Will

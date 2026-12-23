@@ -1,3 +1,5 @@
+import importlib.util
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -12,19 +14,22 @@ http = TestClient(api.app)
 @pytest.fixture
 def sent(monkeypatch):
     out = []
-    monkeypatch.setattr(api, "status", {"gateway": "online", "esp-dht": "online", "esp-imu": "offline"})
+    monkeypatch.setattr(api, "status", {"gateway": "online", "esp-dht": "online", "esp-adc": "offline"})
     monkeypatch.setattr(api.mqttc, "publish",
                         lambda topic, payload: out.append((topic, payload)) or SimpleNamespace(rc=0))
     return out
 
 
 @pytest.mark.parametrize("cmd,payload", [
-    ({"cmd": "led", "value": 1}, '{"cmd":"led","value":1}'),
-    ({"cmd": "text", "line": 7, "value": "x" * 21}, '{"cmd":"text","line":7,"value":"' + "x" * 21 + '"}'),
-    ({"cmd": "clear"}, '{"cmd":"clear"}'),
+    ({"dev": "esp-dht", "cmd": "led", "value": 1}, '{"cmd":"led","value":1}'),
+    ({"dev": "esp-lcd", "cmd": "text", "line": 1, "value": "x" * 16},
+     '{"cmd":"text","line":1,"value":"' + "x" * 16 + '"}'),
+    ({"dev": "esp-lcd", "cmd": "print", "row": 0, "col": 15, "value": " ~"},   # hai đầu dải ASCII
+     '{"cmd":"print","row":0,"col":15,"value":" ~"}'),
+    ({"dev": "esp-lcd", "cmd": "clear"}, '{"cmd":"clear"}'),
 ])
 def test_valid(cmd, payload):
-    assert api.esp_payload(api.Command(dev="esp-dht", **cmd)) == payload
+    assert api.esp_payload(api.Command(**cmd)) == payload
 
 
 BAD = [
@@ -34,9 +39,13 @@ BAD = [
     {"cmd": "led", "value": -1},
     {"cmd": "led", "value": "1"},                  # sai kiểu
     {"cmd": "led", "value": True},
-    {"cmd": "text", "line": 0, "value": "x" * 22},
-    {"cmd": "clear", "value": 1},
+    {"cmd": "text", "line": 0, "value": "x"},      # lệnh của esp-lcd, không phải esp-dht
     {"cmd": "reboot"},                             # không có trong commands.yaml
+    {"dev": "esp-la", "cmd": "led", "value": 1},   # thiết bị không có trong commands.yaml
+    {"dev": "esp-lcd", "cmd": "text", "line": 0, "value": "Nhiệt độ"},
+    {"dev": "esp-lcd", "cmd": "text", "line": 0, "value": "a\nb"},
+    {"dev": "esp-lcd", "cmd": "text", "line": 0, "value": "x" * 17},
+    {"dev": "esp-lcd", "cmd": "clear", "value": 1},
     {"cmd": "led", "value": 1, "dev": "ESP/+"},
     {"cmd": "led", "value": 1, "dev": None},
 ]
@@ -54,11 +63,11 @@ def test_invalid(sent, cmd):
 def test_http(sent):
     ok = {"cmd": "led", "value": 1}
     assert http.post("/cmd", json={"dev": "esp-dht", **ok}).status_code == 200
-    assert http.post("/cmd", json={"dev": "esp-imu", **ok}).status_code == 409
-    assert http.post("/cmd", json={"dev": "esp-la", **ok}).status_code == 409
+    assert http.post("/cmd", json={"dev": "esp-adc", **ok}).status_code == 409
+    assert http.post("/cmd", json={"dev": "esp-lcd", "cmd": "clear"}).status_code == 409   # chưa từng thấy
     assert sent == [("cmd/esp-dht", '{"cmd":"led","value":1}')]
-    assert http.get("/devices").json() == [{"dev": "esp-dht", "status": "online"},
-                                           {"dev": "esp-imu", "status": "offline"}]
+    assert http.get("/devices").json() == [{"dev": "esp-adc", "status": "offline"},
+                                           {"dev": "esp-dht", "status": "online"}]
     api.status["gateway"] = "offline"   # gateway chết → mọi thiết bị coi như offline
     assert http.post("/cmd", json={"dev": "esp-dht", **ok}).status_code == 409
 
@@ -68,13 +77,37 @@ def test_cloud(sent, capsys):
         api.on_message(None, None, SimpleNamespace(topic="cloud/cmd", payload=payload))
     cloud(b'{"dev":"esp-dht","cmd":"led","value":0}')
     assert sent == [("cmd/esp-dht", '{"cmd":"led","value":0}')]
-    for bad in (b'{"dev":"esp-dht","cmd":"led","value":9}', b"\xff", b'{"dev":"esp-imu","cmd":"clear"}'):
+    for bad in (b'{"dev":"esp-dht","cmd":"led","value":9}', b"\xff",
+                b'{"dev":"esp-dht","cmd":"clear"}',               # lệnh của thiết bị khác
+                b'{"dev":"esp-la","cmd":"led","value":1}',        # thiết bị không khai
+                b'{"dev":"esp-adc","cmd":"led","value":1}'):      # offline
         cloud(bad)
         assert "TỪ CHỐI" in capsys.readouterr().out
     assert len(sent) == 1
 
 
-@pytest.mark.parametrize("text", ["led: {value: {type: bool}}", "t: {v: {type: str, maxlen: 3}}"])
-def test_bad_commands_yaml(text):
-    with pytest.raises(ValueError):
-        api.load_commands(text)
+@pytest.mark.parametrize("text", [
+    None,                                              # thiếu file
+    "esp-dht: {led: [",                                # sai cú pháp
+    "",
+    "- led",
+    "led: {value: {type: int, min: 0, max: 1}}",       # cấu trúc cũ, không theo thiết bị
+    "esp-dht: {led: {value: {type: bool}}}",
+    "esp-dht: {led: {value: {type: int, maxx: 1}}}",   # gõ sai tên giới hạn
+    "esp-dht: {led: {value: {type: int, max: '1'}}}",
+])
+def test_bad_commands_yaml_starts_and_rejects_all(tmp_path, capsys, text):
+    shutil.copy(api.__file__, tmp_path / "api.py")
+    if text is not None:
+        (tmp_path / "commands.yaml").write_text(text)
+    spec = importlib.util.spec_from_file_location("api_bad", tmp_path / "api.py")
+    bad = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bad)   # khởi động như thật
+    try:
+        assert "từ chối mọi lệnh" in capsys.readouterr().out
+        client = TestClient(bad.app)
+        assert client.get("/health").status_code == 200
+        body = {"dev": "esp-dht", "cmd": "led", "value": 1}
+        assert client.post("/cmd", json=body).status_code == 422
+    finally:
+        bad.mqttc.loop_stop()

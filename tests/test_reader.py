@@ -1,6 +1,11 @@
+import errno
 import json
+import os
+import time
+from types import SimpleNamespace
 
 import pytest
+import serial
 
 import reader
 
@@ -66,3 +71,95 @@ def test_dev_change_and_duplicate(published):
     assert reader.devs == {"esp-new": a, "esp-a": b}
     reader.release(b)
     assert published[-1] == ("status/esp-a", "offline", True)
+
+
+def wait_for(cond):
+    deadline = time.monotonic() + 3
+    while not cond() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert cond()
+
+
+@pytest.fixture
+def ports(published, monkeypatch):
+    """Cổng giả {đường dẫn: gid}; session thật được thay bằng "định danh rồi chờ đóng"."""
+    gids, links, skipped = {}, {}, {}
+    real_stat = os.stat
+    monkeypatch.setattr(reader.os, "stat", lambda p, *a, **k: SimpleNamespace(st_gid=gids[p])
+                        if p in gids else real_stat(p, *a, **k))
+    monkeypatch.setattr(reader.glob, "glob", lambda pattern: list(gids))
+    monkeypatch.setattr(reader, "PORT_GLOBS", ["*"])
+    monkeypatch.setattr(reader, "EXTRA_PORTS", [])
+    monkeypatch.setattr(reader, "ESP_GID", 2000)
+    monkeypatch.setattr(reader, "REQUIRE_ESP_GROUP", True)
+
+    def session(link):
+        reader.identify(link, {"dev": f"esp-{link.name[-1]}"})
+        link.stop.wait()
+    monkeypatch.setattr(reader.Link, "session", session)
+    yield SimpleNamespace(gids=gids, links=links, scan=lambda: reader.scan(links, skipped))
+    for link in links.values():
+        link.close()
+        link.join(3)
+
+
+U0, U1 = "/dev/ttyUSB0", "/dev/ttyUSB1"
+
+
+def test_esp_group_opened_other_skipped_once(ports, capsys):
+    ports.gids.update({U0: 2000, U1: 987654})
+    for _ in range(3):
+        ports.scan()
+    assert list(ports.links) == [U0]
+    wait_for(lambda: "esp-0" in reader.devs)
+    skip = "[ttyUSB1] bỏ qua: cổng thuộc nhóm {}, không phải esp"
+    out = capsys.readouterr().out
+    assert out.count("bỏ qua") == 1 and skip.format(987654) in out
+    ports.gids[U1] = 0   # trạng thái đổi → log lại một lần, có tên nhóm
+    ports.scan()
+    ports.scan()
+    out = capsys.readouterr().out
+    assert out.count("bỏ qua") == 1 and skip.format("root") in out
+
+
+def test_revoke_and_restore(ports, published, capsys):
+    ports.gids.update({U0: 2000, U1: 2000})
+    ports.scan()
+    wait_for(lambda: reader.devs.keys() == {"esp-0", "esp-1"})
+    kept, revoked = ports.links[U0], ports.links[U1]
+    ports.gids[U1] = 20
+    ports.scan()
+    revoked.join(3)
+    assert not revoked.is_alive() and kept.is_alive()
+    assert published[-1] == ("status/esp-1", "offline", True)
+    assert reader.devs == {"esp-0": kept}
+    ports.scan()
+    out = capsys.readouterr().out
+    assert out.count("[ttyUSB1|esp-1] quyền bị thu hồi (không còn thuộc nhóm esp) → đóng cổng") == 1
+    ports.gids[U1] = 2000
+    ports.scan()
+    wait_for(lambda: published[-1] == ("status/esp-1", "online", True))
+    assert ports.links[U0] is kept
+
+
+def test_group_check_disabled(ports, monkeypatch):
+    monkeypatch.setattr(reader, "REQUIRE_ESP_GROUP", False)
+    ports.gids.update({U0: 20, U1: 5})
+    ports.scan()
+    assert ports.links.keys() == {U0, U1}
+
+
+def test_permission_error_logged_once(published, monkeypatch, capsys):
+    link = reader.Link(U0)
+    tries = []
+
+    def denied(*args, **kwargs):
+        tries.append(1)
+        if len(tries) == 3:
+            link.stop.set()
+        raise serial.SerialException(errno.EACCES, "could not open port")
+    monkeypatch.setattr(reader.serial, "Serial", denied)
+    monkeypatch.setattr(link.stop, "wait", lambda timeout=None: None)
+    link.run()
+    assert len(tries) == 3
+    assert capsys.readouterr().out.count("không đủ quyền") == 1

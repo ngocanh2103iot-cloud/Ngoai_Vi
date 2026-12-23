@@ -21,11 +21,36 @@ ESP ─USB─ reader ← cmd/<dev> ─ api ← POST /cmd  |  cloud/cmd ← EMQX 
 Cần có `mosquitto/bridge.conf` (chứa mật khẩu, không nằm trong git). Nếu thiếu, Docker sẽ tạo một
 *thư mục* trùng tên và broker không chạy đúng.
 
+Cấu hình máy trước (mục dưới), rồi:
+
 ```bash
 docker compose up -d --build
 docker compose logs -f reader
 curl localhost:8000/devices
 ```
+
+## Cấu hình máy
+
+Reader chỉ mở cổng thuộc nhóm `esp` của host ([giải thích](reader/README.md#cô-lập-cổng-bằng-nhóm-esp)).
+
+**Máy có cấu hình nhóm esp** (Pi). Bản udev rule thật là [`99-esp.rules`](99-esp.rules) trong repo và phải
+dùng `GROUP:="esp"`; kiểm tra trước khi cài, vì rule gán nhóm khác thì reader sẽ bỏ qua cổng:
+
+```bash
+grep 'GROUP:="esp"' 99-esp.rules
+sudo groupadd -g 2000 esp
+sudo cp 99-esp.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=tty
+ls -l /dev/ttyUSB* /dev/ttyACM*          # cổng ESP phải thuộc nhóm esp
+```
+
+Nếu GID 2000 đã bị dùng, chọn số khác và đặt `ESP_GID` theo `getent group esp`.
+
+**Máy chưa cấu hình** (laptop): đặt `ESP_GID=20` (nhóm `dialout`) và `REQUIRE_ESP_GROUP=false`. Khi đó
+reader mở mọi cổng USB serial.
+
+Đặt các biến trong `.env`, mẫu cho cả hai loại máy ở [`.env.example`](.env.example). `.env` không nằm
+trong git.
 
 ## Nâng cấp từ 1.x (breaking changes)
 
@@ -35,8 +60,9 @@ curl localhost:8000/devices
 - Lệnh qua `POST /cmd` và `cloud/cmd` phải có `dev`, và đúng kiểu (`"1"` không còn được nhận thay `1`).
 - Firmware phải gửi `dev` trong mọi dòng.
 - Reader bỏ `SERIAL_PORT`, `TOPIC_DATA`, `TOPIC_CMD` và tham số dòng lệnh; không còn cần `/dev/ttyESP`.
-- `READER_TAG` mặc định là `2.0`. Nếu trên Pi đang đặt `READER_TAG=1.x` (trong `.env` hoặc shell) thì
-  phải đổi, vì image 1.x không hiểu cấu hình compose mới.
+- `READER_TAG` mặc định là `2.2`. Nếu trên Pi đang đặt tag cũ hơn (trong `.env` hoặc shell) thì phải đổi:
+  image 1.x không hiểu cấu hình compose mới, image 2.0 không kiểm tra nhóm `esp`.
+- `api/commands.yaml` khai lệnh theo từng thiết bị; cấu trúc cũ không còn được nhận.
 
 ## Kiểm thử không cần phần cứng
 
@@ -51,9 +77,14 @@ Cả stack với 2 ESP giả lập. Mỗi lệnh `fake_esp` chạy ở một ter
 
 ```bash
 python3 tools/fake_esp.py --dev esp-dht     # ví dụ in ra /dev/pts/5
-python3 tools/fake_esp.py --dev esp-imu     # ví dụ in ra /dev/pts/6
-EXTRA_PORTS=/dev/pts/5,/dev/pts/6 docker compose up -d --build
+python3 tools/fake_esp.py --dev esp-lcd     # ví dụ in ra /dev/pts/6
+REQUIRE_ESP_GROUP=false ESP_GID=20 EXTRA_PORTS=/dev/pts/5,/dev/pts/6 docker compose up -d --build
 ```
+
+- `REQUIRE_ESP_GROUP=false`: cổng giả lập thuộc nhóm `tty`, không phải `esp`.
+- `ESP_GID=20`: chỉ cần trên máy chưa có nhóm `esp`, để cắm thêm ESP thật cũng mở được.
+- Nếu reader báo không đủ quyền mở `/dev/pts/N`, tạm thêm `'c 136:* rmw'` (major của pts) vào
+  `device_cgroup_rules` của `reader`, thử xong thì bỏ.
 
 Nếu chỉ thử trên laptop, tạo `mosquitto/bridge.conf` rỗng để không đẩy dữ liệu giả lên Cloud.
 
@@ -64,10 +95,11 @@ docker compose exec mosquitto mosquitto_sub -v -t 'status/#' -t 'sensor/#' -t 'a
 post() { curl -s -w ' [%{http_code}]\n' localhost:8000/cmd -H 'content-type: application/json' -d "$1"; }
 post '{"dev":"esp-dht","cmd":"led","value":1}'    # 200, chỉ cửa sổ esp-dht in ra lệnh
 post '{"dev":"esp-dht","cmd":"led","value":7}'    # 422
-post '{"dev":"esp-la","cmd":"clear"}'             # 409
+post '{"dev":"esp-dht","cmd":"clear"}'            # 422, lệnh của esp-lcd
+post '{"dev":"esp-adc","cmd":"led","value":1}'    # 409, chưa cắm
 
 # giống lệnh tới từ Cloud
-docker compose exec mosquitto mosquitto_pub -t cloud/cmd -m '{"dev":"esp-imu","cmd":"clear"}'
+docker compose exec mosquitto mosquitto_pub -t cloud/cmd -m '{"dev":"esp-lcd","cmd":"clear"}'
 docker compose logs api
 cut -d, -f2 data/sensor.csv | sort | uniq -c      # có dòng của cả hai thiết bị
 ```

@@ -9,15 +9,18 @@ services:
   restart: unless-stopped
 
  reader:
-  image: glitchyspider4662/ngoaivi-reader:${READER_TAG:-2.0}
+  image: glitchyspider4662/ngoaivi-reader:${READER_TAG:-2.2}
   build:
    context: ./reader
    args:
-    APP_VERSION: ${READER_TAG:-2.0}
+    APP_VERSION: ${READER_TAG:-2.2}
   device_cgroup_rules: ['c 188:* rmw', 'c 166:* rmw']   # 188 = ttyUSB, 166 = ttyACM
+  group_add: ["${ESP_GID:-2000}"]                       # nhóm esp trên host
   environment:
    - MQTT_HOST=mosquitto
    - EXTRA_PORTS=${EXTRA_PORTS:-}          # cổng của tools/fake_esp.py khi thử không có ESP
+   - ESP_GID=${ESP_GID:-2000}
+   - REQUIRE_ESP_GROUP=${REQUIRE_ESP_GROUP:-true}
   volumes:
    - /dev:/dev                             # thấy cổng cắm nóng; quyền mở do cgroup ở trên giới hạn
    - /etc/localtime:/etc/localtime:ro

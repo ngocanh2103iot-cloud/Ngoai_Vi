@@ -8,6 +8,7 @@ Biến môi trường:
   TOPIC_DATA   mặc định sensor/data
   TOPIC_CMD    mặc định cmd/esp
 """
+
 import json
 import os
 import sys
@@ -23,7 +24,7 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 TOPIC_DATA = os.getenv("TOPIC_DATA", "sensor/data")
 TOPIC_CMD = os.getenv("TOPIC_CMD", "cmd/esp")
 
-ser = None    # cổng serial đang mở, dùng chung với luồng MQTT
+ser = None  # cổng serial đang mở, dùng chung với luồng MQTT
 mqttc = None
 
 
@@ -55,7 +56,7 @@ def setup_mqtt():
     mqttc.on_connect = on_connect
     mqttc.on_message = on_message
     mqttc.connect_async(MQTT_HOST, MQTT_PORT)
-    mqttc.loop_start()   # chạy nền, tự kết nối lại nếu broker chưa sẵn sàng
+    mqttc.loop_start()  # chạy nền, tự kết nối lại nếu broker chưa sẵn sàng
 
 
 def handle_line(line):
@@ -63,8 +64,8 @@ def handle_line(line):
     try:
         data = json.loads(line)
     except json.JSONDecodeError:
-        log(f"[text] {line}")          # log boot của ESP32 là chữ thường, vẫn hợp lệ
-        return "\ufffd" not in line    # \ufffd = ký tự lỗi khi giải mã sai tốc độ
+        log(f"[text] {line}")  # log boot của ESP32 là chữ thường, vẫn hợp lệ
+        return "\ufffd" not in line  # \ufffd = ký tự lỗi khi giải mã sai tốc độ
     if isinstance(data, dict) and "raw" in data:
         log(f"raw={data['raw']:4}  uptime={data.get('uptime')}s")
     else:
@@ -81,12 +82,12 @@ def main():
     while True:
         try:
             with serial.Serial(PORT, BAUD, timeout=1) as s:
-                time.sleep(2)              # chờ chip USB và ESP ổn định sau khi cắm
-                s.baudrate = 9600          # đổi qua lại để ép driver gửi lại
-                s.baudrate = BAUD          # cấu hình tốc độ xuống chip USB
-                s.reset_input_buffer()     # bỏ dữ liệu cũ trong bộ đệm
+                time.sleep(2)  # chờ chip USB và ESP ổn định sau khi cắm
+                s.baudrate = 9600  # đổi qua lại để ép driver gửi lại
+                s.baudrate = BAUD  # cấu hình tốc độ xuống chip USB
+                s.reset_input_buffer()  # bỏ dữ liệu cũ trong bộ đệm
                 ser = s
-                log(f"Mở {PORT} @{BAUD}")
+                log(f"Đã mở cổng {PORT} @{BAUD} (bản mới)")
                 bad = 0
                 while True:
                     line = s.readline().decode("utf-8", errors="replace").strip()
@@ -98,7 +99,7 @@ def main():
                         bad += 1
                         if bad >= 3:
                             log("3 dòng rác liên tiếp → đóng và mở lại cổng")
-                            break          # thoát with → cổng tự đóng → vòng ngoài mở lại
+                            break  # thoát with → cổng tự đóng → vòng ngoài mở lại
             ser = None
             time.sleep(1)
         except serial.SerialException as e:

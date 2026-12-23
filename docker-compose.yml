@@ -10,6 +10,7 @@ services:
 
  reader:
   build: ./reader
+  image: glitchyspider4662/ngoaivi-reader:${READER_TAG:-1.0}
   devices: ["/dev/ttyESP:/dev/ttyESP"]
   environment:
    - SERIAL_PORT=/dev/ttyESP

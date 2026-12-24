@@ -99,6 +99,7 @@ main > section { min-width: 0; }
 .chips li:not(.empty) { display: flex; flex-wrap: wrap; gap: 0 .75rem; padding: .375rem .75rem; border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
 
 .devices { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); align-items: start; gap: 0 1rem; grid-auto-rows: 8px; grid-auto-flow: row dense; }
+#inactive { margin-top: .5rem; }
 .device { min-width: 0; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .device[data-state="bad"] { border-color: var(--bad); }
 .device:not([data-state="ok"]) .value { color: var(--muted); font-weight: 400; }

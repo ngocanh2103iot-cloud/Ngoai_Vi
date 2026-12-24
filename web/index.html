@@ -51,7 +51,12 @@
     <h2 id="h-devices">Thiết bị</h2>
     <p id="summary" class="summary" role="status" aria-atomic="true"></p>
     <p id="meta-notice" class="notice">Chưa nhận được danh sách lệnh (meta/commands), chưa điều khiển được thiết bị.</p>
-    <div id="devices" class="devices"><p class="empty">Chưa có thiết bị nào</p></div>
+    <p id="no-active" class="empty">Chưa có thiết bị nào</p>
+    <div id="devices" class="devices"></div>
+    <details id="inactive" hidden>
+      <summary id="inactive-names"></summary>
+      <div id="inactive-devices" class="devices"></div>
+    </details>
   </section>
 
   <section aria-labelledby="h-log">

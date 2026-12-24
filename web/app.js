@@ -287,9 +287,7 @@ function getDevice(name) {
   device.ota = createOta(device);
   ui.ota.append(device.ota.node);
   devices.set(name, device);
-  $("devices").querySelector(".empty")?.remove();
-  const next = [...devices.keys()].sort()[[...devices.keys()].sort().indexOf(name) + 1];
-  $("devices").insertBefore(ui.card, next ? devices.get(next).ui.card : null);
+  ui.card.dataset.name = name;
   cardSizes.observe(ui.card);
   renderControls(device);
   return device;
@@ -317,6 +315,16 @@ function blockedReason(device) {
   }[device.state];
 }
 
+/** Đặt thẻ vào danh sách chính, hoặc vào mục gom các thiết bị không hoạt động. */
+function placeCard({ ui: { card }, name, state, ota }) {
+  // mất broker thì mọi thiết bị đều "không rõ"; dời thẻ thì ô đang gõ mất focus: cả hai đều để yên
+  if (card.parentNode && (!connected || card.querySelector(":focus-visible"))) return;
+  const active = state === "online" || state === "waiting" || ota.needsAttention();
+  const list = $(active ? "devices" : "inactive-devices");
+  if (card.parentNode === list) return;
+  list.insertBefore(card, [...list.children].find((other) => other.dataset.name > name) ?? null);
+}
+
 function renderState(device) {
   updateState(device);
   const { card, badge, blocked, controls } = device.ui;
@@ -330,6 +338,7 @@ function renderState(device) {
     button.disabled = !online || device.pending.has(button.dataset.cmd);
   }
   device.ota.render(online);
+  placeCard(device);
 }
 
 function renderPresence() {
@@ -341,6 +350,11 @@ function renderPresence() {
 }
 
 function renderSummary() {
+  const inactive = [...$("inactive-devices").children].map((card) => card.dataset.name);
+  $("inactive").hidden = !inactive.length;
+  $("inactive-names").textContent = `Không hoạt động (${inactive.length}): ${inactive.join(", ")}`;
+  $("no-active").hidden = $("devices").hasChildNodes();
+  $("no-active").textContent = inactive.length ? "Không có thiết bị nào đang hoạt động" : "Chưa có thiết bị nào";
   const states = [...devices.values()].map((device) => device.state);
   const text = Object.keys(STATES).map((state) => [states.filter((s) => s === state).length, STATES[state]])
     .filter(([count]) => count).map(([count, [color, label]]) => [`${count} ${label}`, color]);
@@ -594,7 +608,7 @@ function createCommand(device, cmd, params) {
 
 /* ---------- cập nhật firmware ---------- */
 
-/** Mục cập nhật firmware của một thiết bị: {node, show, uploadReply, render}. */
+/** Mục cập nhật firmware của một thiết bị: {node, show, uploadReply, render, needsAttention}. */
 function createOta(device) {
   const id = `ota${nextId++}`;
   const fileInput = el("input", { id: `${id}-file`, type: "file", accept: ".bin" });
@@ -713,7 +727,9 @@ function createOta(device) {
     fileInput.disabled = confirm.disabled = timer !== null;
     if (session && !session.sent && !connected) session.abort("mất kết nối broker");
   }
-  return { node, show, uploadReply, render };
+  // đang nạp thì ESP offline tạm thời, nạp lỗi thì phải thấy lý do: không cất thẻ đi
+  const needsAttention = () => timer !== null || result.dataset.state === "bad";
+  return { node, show, uploadReply, render, needsAttention };
 }
 
 /* ---------- khởi động ---------- */

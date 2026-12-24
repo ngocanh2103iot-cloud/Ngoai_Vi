@@ -33,6 +33,9 @@ Kiểm tra phần xử lý dữ liệu: `node --test tests/test_web.mjs` (chạy
 | offline | reader báo `offline` cho thiết bị, hoặc `status/gateway` là `offline` |
 | không rõ | trang chưa kết nối broker, hoặc chưa có trạng thái nào của thiết bị |
 
+Thiết bị offline, mất liên lạc hoặc không rõ được gom vào mục **Không hoạt động** ở dưới, bấm vào để mở; hoạt động lại
+thì thẻ tự về danh sách chính. Thẻ đang nạp firmware hoặc vừa nạp lỗi vẫn ở danh sách chính.
+
 Thiết bị không online thì số liệu được làm mờ và ghi tin cuối cách đây bao lâu. Chỉ gửi được lệnh khi thiết bị online; các trường hợp khác nút bị khóa và có ghi lý do. Gateway dùng cùng quy tắc,
 chỉ tính tin `status/gateway`.
 

@@ -1,0 +1,29 @@
+# flasher: nạp firmware ESP
+
+Luôn chạy ở trạng thái chờ. Khi reader nhả một cổng, flasher tải firmware, kiểm tra, sao lưu, nạp bằng esptool rồi trả
+cổng. Cách dùng: [docs/ota.md](../docs/ota.md). Topic và trình tự: [docs/protocol.md](../docs/protocol.md#ota-cập-nhật-firmware).
+
+## Biến môi trường
+
+| Biến | Mặc định | |
+|---|---|---|
+| `OTA_CONFIRM_S` | `30` | giây chờ thiết bị online lại sau khi nạp, quá thì nạp lại bản cũ |
+| `OTA_BAUD` | `460800` | tốc độ nạp; dây dài hoặc chip USB kém thì giảm còn `115200` |
+| `MQTT_HOST`, `MQTT_PORT` | `mosquitto`, `1883` | |
+
+Đặt `OTA_CONFIRM_S`, `OTA_BAUD` trong `.env`.
+
+## Quyền
+
+Giống hệt reader: `group_add` nhóm `esp`, cgroup 188 và 166, mount `/dev`, user `edge` không phải root, không
+`privileged`, không `docker.sock`. `tests/test_compose.py` kiểm tra hai khối này luôn trùng nhau.
+
+## Quyết định thiết kế
+
+- Chỉ dùng `read-flash` và `write-flash` trên đúng vùng sẽ ghi, không `erase-flash`. `write-flash` tự so lại hash.
+- `--chip` lấy từ manifest: cắm nhầm loại chip thì esptool dừng ở bước sao lưu, chưa ghi gì.
+- Ghi lỗi giữa chừng: nạp lại bản sao lưu ngay khi còn giữ cổng. Thời gian giữ cổng được chia để luôn còn chỗ cho bước này,
+  nên `OTA_HOLD_MAX_S` của reader phải lớn hơn khoảng 130 giây.
+- `docker stop` trong lúc nạp: chờ xong mới tắt (`stop_grace_period: 10m`).
+- Bản sao lưu nằm trong thư mục tạm, mất nếu máy tắt đột ngột giữa lúc nạp.
+- esptool cần `cffi`, arm/v7 không có wheel sẵn nên Dockerfile biên dịch ở một tầng riêng.

@@ -14,6 +14,7 @@ ESP với MQTT. Giao thức và topic: [docs/protocol.md](../docs/protocol.md).
 | `SCAN_INTERVAL` | `2` | giây |
 | `OFFLINE_TIMEOUT` | `15` | giây không có dòng hợp lệ thì báo `offline` |
 | `STATUS_REFRESH_S` | `20` | giây giữa hai lần gửi lại `online`; không cần khai báo |
+| `OTA_HOLD_MAX_S` | `300` | giây tối đa nhả một cổng cho flasher, quá thì tự lấy lại |
 | `BAUD` | `115200` | chung cho mọi cổng |
 | `MQTT_HOST`, `MQTT_PORT` | rỗng, `1883` | host rỗng = chỉ in ra màn hình |
 | `APP_VERSION` | `2.6` | đặt lúc build, in khi khởi động |
@@ -73,6 +74,12 @@ Máy chưa cấu hình nhóm `esp`: `REQUIRE_ESP_GROUP=false` chỉ tắt kiểm
 `edge` mở cổng `dialout`. Muốn container mở được các cổng đó thì đặt thêm `ESP_GID=20` (GID của
 `dialout` trên Ubuntu, xem bằng `getent group dialout`).
 
+## Nhả cổng cho flasher (OTA)
+
+Nhận `ota/<dev>` thì ở nhịp quét kế tiếp reader đóng cổng, đợi đóng xong mới báo `ota/<dev>/released`, và không mở lại
+cho tới khi có `ota/<dev>/done` hoặc `ota/<dev>/failed`. Các cổng khác không bị ảnh hưởng. Trình tự đầy đủ:
+[docs/protocol.md](../docs/protocol.md#ota-cập-nhật-firmware).
+
 ## Chạy thử
 
 ```bash
@@ -92,7 +99,7 @@ Thử cả stack: xem [README gốc](../README.md#kiểm-thử-không-cần-ph�
 
 ## Phát hành
 
-Reader, logger và api phát hành chung một phiên bản: xem
+Reader, logger, api và flasher phát hành chung một phiên bản: xem
 [README gốc](../README.md#phát-hành-phiên-bản).
 
 ## Quyết định thiết kế

@@ -1,4 +1,5 @@
 -r reader/requirements.txt
 -r api/requirements.txt
+-r flasher/requirements.txt
 pytest
 httpx

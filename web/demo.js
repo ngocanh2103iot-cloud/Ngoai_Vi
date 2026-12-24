@@ -16,7 +16,7 @@ const round = (v, digits) => Number(v.toFixed(digits));
 
 const SENSORS = [
   { dev: "demo-dht", port: "ttyUSB0", every: 2,
-    read: (t) => ({ temp: round(24 + wave(t, 240, 1.5), 1), hum: round(65 + wave(t, 180, 4), 1) }) },
+    read: (t) => ({ temp: round(24 + wave(t, 240, 1.5), 1), hum: round(65 + wave(t, 180, 4), 1), fw: "1.0" }) },
   { dev: "demo-imu", port: "ttyUSB1", every: 0.5,
     read: (t) => ({
       ax: round(wave(t, 20, 0.8), 2), ay: round(wave(t, 33, 0.5), 2), az: round(9.81 + wave(t, 15, 0.2), 2),
@@ -55,7 +55,12 @@ export function startDemo(onMessage) {
   }
 
   return (payload) => {
-    const { dev, cmd, value } = JSON.parse(payload);
+    const { dev, cmd, value, ota } = JSON.parse(payload);
+    if (ota) {                                                    // bản "9" để xem trường hợp quay lại bản cũ
+      const steps = ["downloading", "verifying", "backup", "flashing", "rebooting", ota === "9" ? "rolled_back" : "done"];
+      steps.forEach((step, i) => setTimeout(() => send(`ack/${dev}`, { ota: step, version: ota, detail: "" }), 1000 * (i + 1)));
+      return;
+    }
     if (value === "timeout") return;                              // gõ "timeout" / "err" để xem hai trường hợp lỗi
     const ack = { dev, ack: cmd, ts: new Date().toISOString(), port: "ttyUSB2" };
     if (value === "err") ack.err = "demo_fail";

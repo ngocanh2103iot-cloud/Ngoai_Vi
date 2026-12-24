@@ -1,7 +1,7 @@
 import * as config from "./config.js";
 import {
-  checkParam, decimals, describeRule, formatAge, formatNumber, isBinary, lostBetween, numericFields, parseMeta, presence,
-  Series, STALE_S, WINDOW_S,
+  checkParam, decimals, describeRule, formatAge, formatNumber, isBinary, lostBetween, numericFields, otaProgress, parseMeta,
+  presence, Series, STALE_S, validVersion, WINDOW_S,
 } from "./logic.js";
 
 const { mqtt, uPlot } = window;
@@ -9,6 +9,8 @@ const DEMO = new URLSearchParams(location.search).get("demo") === "1";
 const TOPICS = ["sensor/#", "status/#", "ack/#", "meta/commands"];
 const STORAGE_KEY = "ngoai-vi-dashboard";
 const ACK_TIMEOUT_MS = 5000;
+const OTA_START_MS = 45000;      // api tải manifest (≤ 10 s) + reader nhả cổng, rồi mới có tin đầu tiên
+const OTA_STEP_MS = 330000;      // dài hơn OTA_HOLD_MAX_S mặc định của reader
 const RETRY_MS = 5000;
 const LOG_SIZE = 50;
 const REASONS = {   // mã lý do MQTT 5
@@ -165,6 +167,8 @@ function onMessage(topic, text, retained) {
   try { data = JSON.parse(text); } catch { return; }
   if (typeof data !== "object" || data === null) return;
   const device = getDevice(name);
+  const progress = kind === "ack" ? otaProgress(data) : null;
+  if (progress) return device.ota.show(progress);
   device.seen = { ts: data.ts, port: data.port };
   device.dirty = true;
   if (kind === "ack") onAck(device, data);
@@ -193,6 +197,7 @@ function onStatus(name, text, retained) {
 
 function onSensor(device, data) {
   device.err = data.err;
+  if (typeof data.fw === "string") device.fw = data.fw;
   if (Number.isInteger(data.seq)) {
     device.lost += lostBetween(device.lastSeq, data.seq);
     device.lastSeq = data.seq;
@@ -262,15 +267,18 @@ function getDevice(name) {
     fields: el("div", { className: "fields" }),
     blocked: el("p", { className: "blocked", hidden: true }),
     controls: el("div"),
+    ota: el("div"),
   };
   ui.card = el("article", { className: "device" },
     el("div", { className: "device-head" }, el("h3", { textContent: name }), ui.badge),
-    ui.seen, ui.err, ui.lost, ui.fields, ui.blocked, ui.controls);
+    ui.seen, ui.err, ui.lost, ui.fields, ui.blocked, ui.controls, ui.ota);
   device = {
-    name, ui, status: undefined, freshAt: null, state: "unknown", seen: null, err: undefined, dirty: false,
+    name, ui, status: undefined, freshAt: null, state: "unknown", seen: null, err: undefined, fw: undefined, dirty: false,
     lastSeq: null, lost: 0, latest: new Map(), series: new Series(), charts: new Map(),
     pending: new Map(),     // tên lệnh → hàm kết thúc chờ
   };
+  device.ota = createOta(device);
+  ui.ota.append(device.ota.node);
   devices.set(name, device);
   $("devices").querySelector(".empty")?.remove();
   const next = [...devices.keys()].sort()[[...devices.keys()].sort().indexOf(name) + 1];
@@ -314,6 +322,7 @@ function renderState(device) {
   for (const button of controls.querySelectorAll("button")) {
     button.disabled = !online || device.pending.has(button.dataset.cmd);
   }
+  device.ota.render(online);
 }
 
 function renderPresence() {
@@ -338,7 +347,7 @@ function renderSummary() {
   }));
 }
 
-function renderSeen({ ui, seen, state }) {
+function renderSeen({ ui, seen, state, fw }) {
   let text = state === "online" ? "Đang hoạt động, không gửi số liệu" : "Chưa nhận được tin nào";
   if (seen) {
     const time = Date.parse(seen.ts);
@@ -346,6 +355,7 @@ function renderSeen({ ui, seen, state }) {
     text = Number.isNaN(time) ? "Không rõ thời điểm" : `Tin cuối ${new Date(time).toLocaleString("vi-VN", { hour12: false })}`;
     if (state !== "online" && !Number.isNaN(time)) text += ` (${formatAge(age)} trước)`;
     if (seen.port) text += `, cổng ${seen.port}`;
+    if (fw) text += `, firmware ${fw}`;
   }
   if (ui.seen.textContent !== text) ui.seen.textContent = text;
 }
@@ -573,6 +583,48 @@ function createCommand(device, cmd, params) {
     send(Object.fromEntries(checked.map((i) => [i.name, i.value])));
   });
   return form;
+}
+
+/* ---------- cập nhật firmware ---------- */
+
+/** Mục cập nhật firmware của một thiết bị: {node, show, render}. */
+function createOta(device) {
+  const id = `ota${nextId++}`;
+  const input = el("input", { id, type: "text", autocomplete: "off", spellcheck: false, placeholder: "1.1" });
+  const button = el("button", { type: "submit", textContent: "Cập nhật", ariaLabel: `Cập nhật firmware ${device.name}` });
+  const result = el("span", { className: "result", role: "status" });
+  const form = el("form", { className: "command", noValidate: true },
+    el("div", {}, el("label", { htmlFor: id, textContent: "Phiên bản đã phát hành" }), input),
+    el("div", { className: "send" }, button, result));
+  const node = el("details", { className: "ota" }, el("summary", { textContent: "Cập nhật firmware" }), form);
+  let timer = null;         // khác null: đang chờ tin tiến trình kế tiếp
+
+  function show({ state, text, finished }, timeout = OTA_STEP_MS) {
+    clearTimeout(timer);
+    timer = finished ? null : setTimeout(() => show({ state: "bad", text: "Không nhận được kết quả", finished: true }), timeout);
+    node.open = true;       // tiến trình có thể do nơi khác gửi (curl), vẫn hiện ra
+    result.dataset.state = state;
+    result.textContent = text;
+    log(`${device.name}, OTA: ${text}`, state === "bad");
+    renderState(device);
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    renderState(device);
+    if (button.disabled) return;
+    const version = input.value.trim();
+    input.setAttribute("aria-invalid", String(!validVersion(version)));
+    if (!validVersion(version)) {
+      result.dataset.state = "bad";
+      result.textContent = "Phiên bản không hợp lệ, ví dụ 1.1";
+      input.focus();
+      return;
+    }
+    show({ state: "wait", text: `Đã gửi yêu cầu cập nhật lên bản ${version}`, finished: false }, OTA_START_MS);
+    publish(JSON.stringify({ dev: device.name, ota: version }));
+  });
+  return { node, show, render: (online) => { button.disabled = !online || timer !== null; } };
 }
 
 /* ---------- khởi động ---------- */

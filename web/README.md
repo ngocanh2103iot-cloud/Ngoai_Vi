@@ -40,6 +40,17 @@ Reader từ bản 2.6 gửi lại `online` mỗi 20 giây nên ngưỡng 60 giâ
 trong [`logic.js`](logic.js). **Reader cũ hơn 2.6** không gửi lại: thiết bị không có số liệu định kỳ (như LCD) và
 gateway sẽ bị báo mất liên lạc sau 60 giây, nên cập nhật reader trước khi đưa bản web này lên.
 
+## Cập nhật firmware
+
+Thẻ thiết bị hiện phiên bản firmware nếu ESP gửi trường `fw`. Mục **Cập nhật firmware** nhận phiên bản đã phát hành
+(ví dụ `1.1`), gửi `{"dev":"...","ota":"1.1"}` vào `cloud/cmd` và hiện tiến trình từ `ack/<dev>`. Chi tiết:
+[docs/ota.md](../docs/ota.md).
+
+**Không cần thêm quyền ACL:** yêu cầu đi qua `cloud/cmd` và tiến trình về qua `ack/#`, tài khoản `dashboard` đã có cả
+hai. Vì vậy ai có mật khẩu này cũng yêu cầu được OTA, nhưng chỉ tới các bản đã phát hành trong repo.
+
+Ở chế độ demo, nhập `9` để xem trường hợp quay lại bản cũ.
+
 Biểu đồ dùng được bằng bàn phím: Tab tới biểu đồ, phím mũi tên đi từng điểm, Page Up/Down đi 10 điểm, Home/End tới
 hai đầu, Esc để bỏ chọn.
 

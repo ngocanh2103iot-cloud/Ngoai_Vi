@@ -8,6 +8,7 @@ Giao thức: docs/protocol.md. Biến môi trường:
   SCAN_INTERVAL  số giây giữa hai lần quét (mặc định 2)
   OFFLINE_TIMEOUT  số giây không có dòng hợp lệ thì báo offline (mặc định 15)
   STATUS_REFRESH_S  số giây giữa hai lần gửi lại "online" (mặc định 20)
+  OTA_HOLD_MAX_S  số giây tối đa nhả một cổng cho flasher (mặc định 300)
   BAUD           mặc định 115200
   MQTT_HOST      địa chỉ broker; để trống = chỉ in ra màn hình
   MQTT_PORT      mặc định 1883
@@ -18,6 +19,7 @@ import glob
 import grp
 import json
 import os
+import queue
 import re
 import signal
 import sys
@@ -42,6 +44,7 @@ REQUIRE_ESP_GROUP = os.getenv("REQUIRE_ESP_GROUP", "true").strip().lower() != "f
 SCAN_INTERVAL = float(os.getenv("SCAN_INTERVAL", "2"))
 OFFLINE_TIMEOUT = float(os.getenv("OFFLINE_TIMEOUT", "15"))
 STATUS_REFRESH_S = float(os.getenv("STATUS_REFRESH_S", "20"))
+OTA_HOLD_MAX_S = float(os.getenv("OTA_HOLD_MAX_S", "300"))
 BAUD = int(os.getenv("BAUD", "115200"))
 MQTT_HOST = os.getenv("MQTT_HOST", "")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
@@ -52,6 +55,8 @@ DEV_RE = re.compile(r"[a-z0-9-]{1,32}")
 GATEWAY = "gateway"  # status/gateway là của chính reader, ESP không được dùng tên này
 
 devs = {}  # dev → Link đang giữ tên đó
+held = {}  # đường dẫn cổng đang nhả cho flasher → (dev, version, hạn trả); chỉ thread chính dùng
+ota_inbox = queue.SimpleQueue()  # (dev, việc, payload) từ thread MQTT, xử lý ở vòng quét
 devs_lock = threading.RLock()  # giữ cả khi publish status để online/offline không đảo thứ tự
 mqttc = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="reader")
 
@@ -267,7 +272,8 @@ def on_connect(client, userdata, flags, reason_code, properties):
     with devs_lock:
         for dev, link in devs.items():  # broker có thể vừa khởi động lại và mất tin retain
             set_status(dev, "online" if link.online else "offline")
-    client.subscribe([("cmd/+", 0), ("status/+", 0)])
+    client.subscribe([("cmd/+", 0), ("status/+", 0),
+                      ("ota/+", 1), ("ota/+/done", 1), ("ota/+/failed", 1)])
 
 
 def on_message(client, userdata, msg):
@@ -278,6 +284,10 @@ def on_message(client, userdata, msg):
             with devs_lock:
                 if dev not in devs:
                     set_status(dev, "offline")
+        return
+    if kind == "ota":
+        dev, _, action = dev.partition("/")
+        ota_inbox.put((dev, action, msg.payload))
         return
     with devs_lock:
         link = devs.get(dev)
@@ -326,10 +336,64 @@ def scan(links, skipped):
         if path not in allowed or not link.is_alive():
             link.close()
             del links[path]
-    for path in sorted(allowed - links.keys()):
+    for path in sorted(allowed - links.keys() - held.keys()):
         links[path] = Link(path)
         links[path].log("Phát hiện cổng mới")
         links[path].start()
+
+
+def ota_failed(dev, version, detail):
+    log(f"OTA lỗi: {detail}", dev=dev)
+    mqttc.publish(f"ack/{dev}", json.dumps({"ota": "failed", "version": version, "detail": detail},
+                                           ensure_ascii=False))
+
+
+def handover(links, dev, payload):
+    """Đóng cổng của dev và báo cho flasher. Chỉ báo sau khi cổng đã đóng thật."""
+    try:
+        job = json.loads(payload)
+        version, port = job["version"], job.get("port")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        log(f"bỏ qua yêu cầu OTA sai định dạng: {payload!r}", dev=dev)
+        return
+    if any(d == dev for d, _, _ in held.values()):
+        log("bỏ qua yêu cầu OTA: cổng đang nhả cho flasher", dev=dev)
+        return
+    with devs_lock:
+        link = devs.get(dev)
+        if link is None and isinstance(port, str) and port in links:
+            # rollback: firmware mới không chạy nên cổng chưa có tên, flasher chỉ ra cổng vừa nạp
+            if links[port].dev is None or links[port].dev.startswith("unknown-"):
+                link = links[port]
+    if link is None or links.get(link.path) is not link:
+        ota_failed(dev, version, "reader không tìm thấy cổng của thiết bị")
+        return
+    link.log("nhả cổng cho flasher")
+    link.close()
+    link.join(5)
+    if link.is_alive():
+        ota_failed(dev, version, "reader không đóng được cổng")   # lần quét sau sẽ mở lại
+        return
+    del links[link.path]
+    held[link.path] = dev, version, time.monotonic() + OTA_HOLD_MAX_S
+    mqttc.publish(f"ota/{dev}/released",
+                  json.dumps({"port": link.path, "hold_s": OTA_HOLD_MAX_S}), qos=1)
+
+
+def handle_ota(links):
+    """Nhả cổng cho flasher và lấy lại cổng. Chạy trước scan() để scan() mở lại cổng vừa trả."""
+    while not ota_inbox.empty():
+        dev, action, payload = ota_inbox.get()
+        if not action:
+            handover(links, dev, payload)
+            continue
+        for path in [p for p, (d, _, _) in held.items() if d == dev]:
+            del held[path]
+            log(f"flasher trả cổng ({action})", port_name(path), dev)
+    for path, (dev, version, deadline) in list(held.items()):
+        if time.monotonic() > deadline:
+            del held[path]
+            ota_failed(dev, version, f"quá {OTA_HOLD_MAX_S:g}s flasher không trả cổng, reader tự lấy lại")
 
 
 def main():
@@ -353,6 +417,7 @@ def main():
         refreshed = time.monotonic()
         while True:
             time.sleep(SCAN_INTERVAL)
+            handle_ota(links)
             scan(links, skipped)
             if time.monotonic() - refreshed >= STATUS_REFRESH_S:
                 refreshed = time.monotonic()

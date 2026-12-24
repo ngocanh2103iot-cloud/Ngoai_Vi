@@ -15,7 +15,7 @@ def published(monkeypatch):
     out = []
     monkeypatch.setattr(reader, "devs", {})
     monkeypatch.setattr(reader.mqttc, "publish",
-                        lambda topic, payload, retain=False: out.append((topic, payload, retain)))
+                        lambda topic, payload, qos=0, retain=False: out.append((topic, payload, retain)))
     return out
 
 
@@ -230,3 +230,70 @@ def test_status_refreshed_periodically(published, monkeypatch):
         reader.main()
     assert sent_at == [20, 40, 60]
     assert published == [("status/gateway", "offline", True)]   # chỉ còn tin báo tắt
+
+
+# ---------- OTA: nhả cổng cho flasher ----------
+
+@pytest.fixture
+def ota(ports, published, monkeypatch):
+    """Hai cổng đang chạy; ota.send() giả lập tin MQTT rồi chạy một nhịp của vòng chính."""
+    monkeypatch.setattr(reader, "held", {})
+    ports.gids.update({U0: 2000, U1: 2000})
+    ports.scan()
+    wait_for(lambda: reader.devs.keys() == {"esp-0", "esp-1"})
+
+    def tick():
+        reader.handle_ota(ports.links)
+        ports.scan()
+
+    def send(topic, **data):
+        reader.on_message(None, None, SimpleNamespace(topic=topic, payload=json.dumps(data).encode(), retain=False))
+        tick()
+    ports.tick, ports.send = tick, send
+    ports.acks = lambda: [json.loads(p[1]) for p in published if p[0].startswith("ack/")]
+    return ports
+
+
+@pytest.mark.parametrize("result", ["done", "failed"])
+def test_ota_release_and_take_back(ota, published, result):
+    kept, given = ota.links[U0], ota.links[U1]
+    ota.send("ota/esp-1", version="1.1")
+    assert not given.is_alive()
+    # cổng đóng và báo offline xong mới báo cho flasher
+    assert published[-2] == ("status/esp-1", "offline", True)
+    topic, payload, retain = published[-1]
+    assert (topic, json.loads(payload), retain) == ("ota/esp-1/released", {"port": U1, "hold_s": 300}, False)
+    for _ in range(3):
+        ota.tick()
+    ota.send("ota/esp-1", version="1.1")           # yêu cầu lặp: không nhả lần hai
+    ota.send("ota/esp-0/done")                     # của thiết bị khác
+    assert list(ota.links) == [U0] and ota.links[U0] is kept and kept.is_alive()
+    assert [p[0] for p in published].count("ota/esp-1/released") == 1
+    ota.send(f"ota/esp-1/{result}")
+    wait_for(lambda: published[-1] == ("status/esp-1", "online", True))
+    assert ota.links[U0] is kept and kept.is_alive()
+    assert ("status/esp-0", "offline", True) not in published
+    assert ota.acks() == []
+
+
+def test_ota_hold_timeout(ota, monkeypatch):
+    ota.send("ota/esp-1", version="1.1")
+    monkeypatch.setattr(reader, "held", {U1: ("esp-1", "1.1", time.monotonic() - 1)})
+    ota.tick()
+    assert reader.held == {} and U1 in ota.links
+    [ack] = ota.acks()
+    assert (ack["ota"], ack["version"]) == ("failed", "1.1") and "300s" in ack["detail"]
+
+
+def test_ota_unknown_device_and_bad_payload(ota):
+    for data in ({}, {"version": "1.1"}, {"version": "1.1", "port": U0}, {"version": "1.1", "port": [U0]}):
+        ota.send("ota/esp-x", **data)              # U0 đang là esp-0: không được lấy cổng của thiết bị khác
+    assert ota.links.keys() == {U0, U1} and reader.held == {}
+    assert [a["ota"] for a in ota.acks()] == ["failed"] * 3
+
+
+def test_ota_rollback_by_port(ota, published):
+    reader.release(ota.links[U1])                  # firmware mới không gửi gì: cổng mở nhưng chưa có tên
+    ota.send("ota/esp-1", version="1.1", port=U1, rollback=True)
+    assert published[-1][0] == "ota/esp-1/released"
+    assert reader.held.keys() == {U1}

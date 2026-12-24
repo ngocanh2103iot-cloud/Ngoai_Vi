@@ -139,3 +139,133 @@ def test_bad_commands_yaml_starts_and_rejects_all(tmp_path, capsys, text):
         assert list(meta) == ["error"] and meta["error"]
     finally:
         bad.mqttc.loop_stop()
+
+
+# ---------- OTA ----------
+
+DEV = "quoc-dht"
+MANIFEST = {"dev": DEV, "version": "1.1", "chip": "esp32", "offset": "0x10000",
+            "sha256": "ab" * 32, "size": 300000, "file": "fw-dht-v1.1.bin"}
+RELEASE = "https://github.com/ngocanh2103iot-cloud/Ngoai_Vi/releases/download/fw-dht-v1.1"
+
+
+@pytest.fixture
+def ota(sent, monkeypatch):
+    """Thiết bị online và release hợp lệ; ns.manifest đổi được, ns.fetched ghi các URL đã tải."""
+    ns = SimpleNamespace(manifest=dict(MANIFEST), fetched=[], sent=sent)
+
+    def fetch(url):
+        ns.fetched.append(url)
+        if isinstance(ns.manifest, Exception):
+            raise ns.manifest
+        return json.dumps(ns.manifest).encode()
+    monkeypatch.setattr(api, "fetch", fetch)
+    monkeypatch.setattr(api, "ota_busy", {})
+    api.status[DEV] = "online"
+    return ns
+
+
+def post_ota(**body):
+    return http.post("/ota", json={"dev": DEV, "version": "1.1", **body})
+
+
+def test_ota_publishes_job(ota):
+    assert post_ota().status_code == 202
+    assert ota.fetched == [f"{RELEASE}/manifest.json"]
+    [(topic, payload)] = ota.sent
+    assert topic == f"ota/{DEV}"
+    assert json.loads(payload) == {"url": f"{RELEASE}/fw-dht-v1.1.bin", "version": "1.1", "chip": "esp32",
+                                   "offset": "0x10000", "sha256": "ab" * 32, "size": 300000}
+
+
+@pytest.mark.parametrize("body", [
+    {"url": "https://evil.example/x.bin"},          # không nhận URL
+    {"version": "../../evil"}, {"version": "1.1/../../x"}, {"version": "https://evil.example"}, {"version": ""},
+    {"dev": "../x"}, {"dev": "esp-lcd"},            # esp-lcd không có trong ota.yaml
+])
+def test_ota_bad_request(ota, body):
+    assert post_ota(**body).status_code == 422
+    assert ota.fetched == ota.sent == []
+
+
+@pytest.mark.parametrize("change", [
+    {"dev": "esp-lcd"}, {"version": "1.0"},
+    {"file": "https://evil.example/x.bin"}, {"file": "../fw-x-v1/x.bin"}, {"file": "..\\x.bin"}, {"file": "x.bin?a"},
+    {"offset": "0x0"}, {"offset": "0x1000"}, {"offset": "0x8000"}, {"offset": "0x10010"},   # bootloader, bảng phân vùng
+    {"chip": "esp8266"},                                                                    # phải ở 0x0
+    {"chip": "--port"}, {"sha256": "x"}, {"size": 0}, {"size": 10**9},
+])
+def test_ota_bad_manifest(ota, change):
+    ota.manifest.update(change)
+    assert post_ota().status_code == 422
+    assert ota.sent == []
+    ota.manifest = dict(MANIFEST)
+    assert post_ota().status_code == 202            # lần lỗi không giữ chỗ
+
+
+def test_ota_esp8266_offset(ota):
+    ota.manifest.update(chip="esp8266", offset="0x0")
+    assert post_ota().status_code == 202
+
+
+@pytest.mark.parametrize("error,code", [
+    (api.urllib.error.HTTPError("", 404, "", {}, None), 404),
+    (api.urllib.error.HTTPError("", 500, "", {}, None), 502),
+    (TimeoutError("chậm"), 502),
+])
+def test_ota_download_error(ota, error, code):
+    ota.manifest = error
+    assert post_ota().status_code == code
+    assert ota.sent == [] and api.ota_busy == {}
+
+
+def test_ota_offline_and_busy(ota):
+    api.status[DEV] = "offline"
+    assert post_ota().status_code == 409
+    api.status[DEV] = "online"
+    assert post_ota().status_code == 202
+    assert post_ota().status_code == 409            # đang OTA
+
+    def ack(**data):
+        api.on_message(None, None, SimpleNamespace(topic=f"ack/{DEV}", payload=json.dumps(data).encode()))
+    ack(ota="flashing")
+    ack(ack="led", ota="done")                      # ack của ESP không kết thúc được OTA
+    assert post_ota().status_code == 409
+    ack(ota="rolled_back")
+    assert post_ota().status_code == 202
+    assert len(ota.sent) == 2
+
+
+def test_ota_broker_down(ota, monkeypatch):
+    monkeypatch.setattr(api.mqttc, "publish", lambda topic, payload: SimpleNamespace(rc=4))
+    assert post_ota().status_code == 503
+    assert api.ota_busy == {}
+
+
+def test_ota_from_cloud(ota, monkeypatch):
+    monkeypatch.setattr(api.threading, "Thread", lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))
+
+    def cloud(**data):
+        api.on_message(None, None, SimpleNamespace(topic="cloud/cmd", payload=json.dumps(data).encode()))
+    cloud(dev=DEV, ota="1.1", url="https://evil.example/x.bin")
+    cloud(dev=DEV, ota=1.1)
+    cloud(ota="1.1")
+    assert ota.sent == []
+    cloud(dev=DEV, ota="1.1")
+    assert [t for t, _ in ota.sent] == [f"ota/{DEV}"]
+    cloud(dev=DEV, ota="1.1")                       # đang OTA: không báo failed đè lên lần đang chạy
+    assert len(ota.sent) == 1
+    api.ota_busy.clear()
+    api.status[DEV] = "offline"
+    cloud(dev=DEV, ota="1.1")
+    topic, payload = ota.sent[-1]
+    assert topic == f"ack/{DEV}"
+    assert json.loads(payload) == {"ota": "failed", "version": "1.1", "detail": f"{DEV} đang offline"}
+
+
+def test_bad_ota_yaml(tmp_path, capsys):
+    path = tmp_path / "ota.yaml"
+    for text in ("", "projects: {a: b}", "base_url: ["):
+        path.write_text(text)
+        assert api.load_ota(path) == ("", {})
+        assert "từ chối mọi OTA" in capsys.readouterr().out

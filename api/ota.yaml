@@ -1,0 +1,7 @@
+# Nguồn firmware cho OTA. api chỉ tải từ đây, không nhận URL từ người gửi lệnh.
+# File của một bản: <base_url>/fw-<project>-v<version>/manifest.json
+base_url: https://github.com/ngocanh2103iot-cloud/Ngoai_Vi/releases/download
+
+# thiết bị (trường "dev") → project, trùng custom_ota_dev và custom_ota_project trong platformio.ini
+projects:
+  quoc-dht: dht

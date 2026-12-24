@@ -5,6 +5,7 @@ Nhận lệnh từ HTTP và từ Cloud (`cloud/cmd`), kiểm tra bằng cùng m�
 | Endpoint | |
 |---|---|
 | `POST /cmd` | `{"dev":"esp-dht","cmd":"led","value":1}` → 200; lệnh sai 422; thiết bị offline 409 |
+| `POST /ota` | `{"dev":"quoc-dht","version":"1.1"}` → 202; xem [OTA](#ota) |
 | `GET /devices` | `[{"dev":"esp-dht","status":"online"}]` |
 | `GET /health` | `{"version":"2.6","mqtt_connected":true}` |
 
@@ -32,9 +33,23 @@ esp-lcd:
   **mọi** lệnh.
 - Danh sách lệnh (hoặc lỗi) được publish lên [`meta/commands`](../docs/protocol.md#metacommands) cho dashboard web.
 
+## OTA
+
+Cập nhật firmware ESP từ release của repo này ([docs/ota.md](../docs/ota.md)). Từ Cloud: `{"dev":"...","ota":"1.1"}` vào
+`cloud/cmd`. [`ota.yaml`](ota.yaml) cố định gốc URL và khai thiết bị nào thuộc project nào; người gửi không đưa URL
+vào được.
+
+| Mã | Khi nào |
+|---|---|
+| 202 | đã giao cho reader và flasher; kết quả xem `ack/<dev>` |
+| 404 | không có bản phát hành đó |
+| 409 | thiết bị offline hoặc đang OTA |
+| 422 | sai định dạng, `ota.yaml` không khai thiết bị, manifest hỏng hoặc của thiết bị khác |
+| 502 / 503 | không tải được từ GitHub / chưa nối được broker |
+
 ## Dockerfile
 
-`python:3.11-slim`, FastAPI + uvicorn + paho-mqtt + pyyaml, copy cả `commands.yaml`, chạy bằng user `edge`.
+`python:3.11-slim`, FastAPI + uvicorn + paho-mqtt + pyyaml, copy cả `commands.yaml` và `ota.yaml`, chạy bằng user `edge`.
 
 ## Khối compose
 

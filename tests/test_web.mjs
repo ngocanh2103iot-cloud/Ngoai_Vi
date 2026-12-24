@@ -1,7 +1,7 @@
 // Chạy: node --test tests/test_web.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkParam, decimals, formatAge, formatNumber, isBinary, lostBetween, numericFields, parseMeta, presence, Series } from "../web/logic.js";
+import { checkParam, decimals, formatAge, formatNumber, isBinary, lostBetween, numericFields, otaProgress, parseMeta, presence, Series, validVersion } from "../web/logic.js";
 
 test("checkParam giống api", () => {
   const int = { type: "int", min: 0, max: 1 }, str = { type: "str", max_len: 3, ascii: true };
@@ -76,4 +76,20 @@ test("Series giới hạn bộ nhớ, giữ đủ 5 phút, các cột cùng đ�
   assert.equal(s.times.length, n);
   s.add(1, [["a", 7]]);                         // đồng hồ lùi xa
   assert.deepEqual([s.times, s.fields.get("a"), s.fields.get("b")], [[1], [7], [null]]);
+});
+
+
+test("otaProgress", () => {
+  assert.deepEqual(otaProgress({ ota: "flashing", version: "1.1", detail: "" }),
+    { state: "wait", text: "Đang ghi, không rút cáp (bản 1.1)", finished: false });
+  assert.deepEqual(otaProgress({ ota: "failed", version: "1.1", detail: "sai sha256" }),
+    { state: "bad", text: "Cập nhật lỗi (bản 1.1): sai sha256", finished: true });
+  assert.equal(otaProgress({ ota: "done", version: "1.1" }).state, "ok");
+  assert.ok(otaProgress({ ota: "rolled_back", version: "1.1" }).finished);
+  for (const other of [{ ack: "led" }, { ack: "led", ota: "done" }, { ota: "constructor" }, {}]) assert.equal(otaProgress(other), null);
+});
+
+test("validVersion giống api", () => {
+  for (const ok of ["1.1", "2", "1.0-rc1"]) assert.ok(validVersion(ok), ok);
+  for (const bad of ["", "v1", "1/2", "1 1", "1".repeat(33)]) assert.ok(!validVersion(bad), bad);
 });

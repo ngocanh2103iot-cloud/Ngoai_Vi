@@ -9,6 +9,7 @@ Mỗi dòng là một object JSON UTF-8, kết thúc `\n`, tối đa 512 byte.
 | `dev` | có | Tên thiết bị, `^[a-z0-9-]{1,32}$`, duy nhất trong hệ thống. `gateway` là tên dành riêng |
 | `seq` | không | Số nguyên tăng dần |
 | số liệu | không | Tên trường tùy ý, giá trị là số |
+| `fw` | không | Phiên bản firmware, chuỗi. Nên có để biết OTA đã đổi bản hay chưa |
 | `err` | không | Chuỗi mô tả khi đọc cảm biến lỗi |
 | `hb` | dòng heartbeat | Báo còn sống, giá trị bất kỳ, thường là `1` |
 | `ack` | dòng xác nhận | Tên lệnh vừa thực hiện |
@@ -62,11 +63,14 @@ Danh sách lệnh: [`api/commands.yaml`](../api/commands.yaml).
 | Topic | Hướng | Retain | Nội dung |
 |---|---|---|---|
 | `sensor/<dev>` | reader → | không | số liệu (bridge đẩy lên Cloud) |
-| `ack/<dev>` | reader → | không | xác nhận lệnh |
+| `ack/<dev>` | reader, flasher, api → | không | xác nhận lệnh; [tiến trình OTA](#tiến-trình) |
 | `status/<dev>` | reader → | có | `online` / `offline` |
 | `status/gateway` | reader → | có | trạng thái của reader, kèm Last Will |
 | `cmd/<dev>` | api → reader | không | lệnh xuống ESP |
-| `cloud/cmd` | Cloud → api | không | lệnh kèm `dev`, chưa kiểm tra |
+| `cloud/cmd` | Cloud → api | không | lệnh kèm `dev`, chưa kiểm tra; có trường `ota` thì là [yêu cầu OTA](#ota-cập-nhật-firmware) |
+| `ota/<dev>` | api, flasher → reader, flasher | không | yêu cầu OTA hoặc rollback |
+| `ota/<dev>/released` | reader → flasher | không | reader đã đóng cổng |
+| `ota/<dev>/done`, `ota/<dev>/failed` | flasher → reader | không | flasher đã đóng cổng, reader mở lại |
 | `meta/commands` | api → | có | danh sách lệnh hợp lệ, QoS 1 (bridge đẩy lên Cloud) |
 
 Reader gửi lại `online` (retain) cho `status/gateway` và mọi thiết bị đang online mỗi 20 giây
@@ -96,3 +100,61 @@ api đọc file một lần khi khởi động và publish mỗi khi kết nối
 - `int`: `min`, `max`. `str`: `max_len` (số ký tự), `ascii` (`true` = chỉ 0x20-0x7E). Các giới hạn đều có thể vắng.
 - File thiếu, sai cú pháp hoặc khai sai quy tắc: `{"error":"<mô tả>"}`, `error` là chuỗi. Khi đó api từ chối mọi lệnh.
 - Nhiều máy Edge dùng chung một broker Cloud thì ghi đè lên nhau; các máy cần chạy cùng phiên bản api.
+
+## OTA: cập nhật firmware
+
+Hướng dẫn sử dụng: [ota.md](ota.md). Các topic `ota/...` chỉ dùng trong broker nội bộ, không đưa lên bridge.
+
+Yêu cầu từ Cloud đi chung topic `cloud/cmd`, phân biệt bằng trường `ota` (phiên bản), chỉ có đúng hai trường:
+
+```json
+{"dev":"quoc-dht","ota":"1.1"}
+```
+
+Dùng chung topic nên không phải sửa bridge hay quyền của tài khoản dashboard.
+
+```mermaid
+sequenceDiagram
+    participant A as api
+    participant R as reader
+    participant F as flasher
+    participant E as ESP
+    A->>A: kiểm tra manifest, online, không OTA trùng
+    A->>R: ota/dev (flasher cũng nhận)
+    R->>R: đóng cổng, không mở lại
+    R->>F: ota/dev/released {port, hold_s}
+    F->>F: tải .bin, kiểm tra size và sha256
+    F->>E: read-flash (sao lưu), write-flash, reset
+    F->>R: ota/dev/done
+    R->>E: mở lại cổng
+    alt có sensor/dev hoặc status/dev = online trong OTA_CONFIRM_S
+        F->>A: ack/dev {"ota":"done"}
+    else im lặng
+        F->>R: ota/dev {port, rollback}
+        R->>F: ota/dev/released
+        F->>E: write-flash bản sao lưu
+        F->>R: ota/dev/failed
+        F->>A: ack/dev {"ota":"rolled_back"}
+    end
+```
+
+| Topic | Payload |
+|---|---|
+| `ota/<dev>` (api) | `{"url","sha256","size","offset":"0x10000","chip":"esp32","version"}` |
+| `ota/<dev>` (flasher xin lại cổng) | `{"version","port":"/dev/ttyUSB0","rollback":true}` |
+| `ota/<dev>/released` | `{"port":"/dev/ttyUSB0","hold_s":300}` |
+| `ota/<dev>/done`, `/failed` | `{"version"}`, reader không đọc nội dung |
+
+- Flasher chỉ mở cổng từ lúc nhận `released` tới lúc gửi `done` hoặc `failed`, và tự dừng esptool trước hạn `hold_s`.
+- Quá `OTA_HOLD_MAX_S` (300 giây) không có `done`/`failed`: reader tự lấy lại cổng và báo `failed`.
+- Khi rollback, firmware mới có thể chưa gửi dòng nào nên reader tìm cổng theo `port`. Reader từ chối nếu cổng đó đang
+  là của thiết bị khác.
+- Trong lúc nhả cổng `status/<dev>` là `offline`, nên api không nhận lệnh cho thiết bị đó.
+
+### Tiến trình
+
+`ack/<dev>`: `{"ota":"<trạng thái>","version":"1.1","detail":"..."}`. Khác ack của lệnh ở chỗ không có trường `ack`.
+
+`downloading` → `verifying` → `backup` → `flashing` → `rebooting` → `done`. Hai kết thúc khác: `rolled_back` (đã nạp lại
+bản cũ) và `failed` (`detail` ghi lý do). Yêu cầu từ Cloud bị api từ chối cũng báo `failed`, trừ khi thiết bị đang OTA
+hoặc yêu cầu sai định dạng thì chỉ ghi log.

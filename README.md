@@ -15,6 +15,7 @@ ESP ─USB─ reader ← cmd/<dev> ─ api ← POST /cmd  |  cloud/cmd ← EMQX 
 | [`reader`](reader/README.md) | quét cổng, đọc nhiều ESP, chuyển lệnh xuống đúng ESP |
 | [`logger`](logger/README.md) | ghi CSV |
 | [`api`](api/README.md) | kiểm tra và gửi lệnh (HTTP cổng 8000 và Cloud) |
+| [`flasher`](flasher/README.md) | nạp firmware ESP từ xa ([OTA](docs/ota.md)) |
 | [`portainer-agent`](portainer/README.md) | cho Portainer trên laptop quản lý container từ xa (cổng 9001, chỉ dùng trong LAN) |
 
 ## Chạy
@@ -37,6 +38,10 @@ curl localhost:8000/health                               # có phiên bản đan
 
 Trang tĩnh trong [`web/`](web/README.md) xem số liệu và gửi lệnh qua EMQX Cloud, đưa lên GitHub Pages. Cách chạy
 thử, triển khai và cấu hình tài khoản: [web/README.md](web/README.md).
+
+## Cập nhật firmware ESP từ xa
+
+Đẩy tag `fw-<project>-v<version>` để GitHub build, rồi gửi yêu cầu bằng web hoặc `POST /ota`: [docs/ota.md](docs/ota.md).
 
 ## Cấu hình máy
 
@@ -70,7 +75,7 @@ docker login
 ./scripts/release.sh 2.6
 ```
 
-Script build `reader`, `logger`, `api` cho amd64, arm64 và arm/v7 rồi đẩy lên Docker Hub
+Script build `reader`, `logger`, `api`, `flasher` cho amd64, arm64 và arm/v7 rồi đẩy lên Docker Hub
 (`glitchyspider4662/ngoaivi-<service>`) dưới cùng một số phiên bản. Mỗi lần phát hành dùng số mới: đẩy lại
 số cũ sẽ ghi đè image và làm mất bản để quay lại.
 
@@ -86,7 +91,7 @@ curl localhost:8000/health               # kiểm tra "version"
 ```
 
 - Quay lại bản cũ: đặt `TAG` về số cũ rồi chạy đúng các lệnh trên.
-- Chỉ dùng được số phiên bản có đủ cả ba image. Các bản phát hành trước khi có `scripts/release.sh` chỉ có
+- Chỉ dùng được số phiên bản có đủ cả bốn image; `flasher` có từ bản phát hành đầu tiên sau 2.6. Các bản phát hành trước khi có `scripts/release.sh` chỉ có
   image `reader`.
 - Nếu `docker-compose.yml` cũng thay đổi giữa hai phiên bản thì `git pull` trước khi `docker compose pull`.
 
@@ -100,9 +105,10 @@ khi `pull`.
 | `reader` | có | có | có | 46 MB / 206 MB |
 | `logger` | có | có | có | 46 MB / 205 MB |
 | `api` | có | có | có | 56 MB / 240 MB |
+| `flasher` | có | có | có | 58 MB / 258 MB |
 | `mosquitto` | có | có | có (dùng bản arm/v6) | |
 
-Ba image dùng chung lớp nền Python nên tổng dung lượng thật nhỏ hơn cộng dồn.
+Bốn image dùng chung lớp nền Python nên tổng dung lượng thật nhỏ hơn cộng dồn.
 
 **Cài Docker** từ gói Debian armhf, trên Debian 13 (trixie) trở lên:
 
@@ -138,7 +144,7 @@ Cấu hình nhóm `esp`, udev và `.env` giống Pi (mục [Cấu hình máy](#c
 - Lệnh qua `POST /cmd` và `cloud/cmd` phải có `dev`, và đúng kiểu (`"1"` không còn được nhận thay `1`).
 - Firmware phải gửi `dev` trong mọi dòng.
 - Reader bỏ `SERIAL_PORT`, `TOPIC_DATA`, `TOPIC_CMD` và tham số dòng lệnh; không còn cần `/dev/ttyESP`.
-- Biến chọn phiên bản đổi tên thành `TAG` (mặc định `2.6`), dùng chung cho reader, logger và api. Tên cũ
+- Biến chọn phiên bản đổi tên thành `TAG` (mặc định `2.6`), dùng chung cho reader, logger, api và flasher. Tên cũ
   không còn tác dụng, phải sửa trong `.env`. Đừng đặt `TAG` về bản quá cũ:
   image 1.x không hiểu cấu hình compose mới, image 2.0 không kiểm tra nhóm `esp`,
   image 2.2 trở về trước đẩy heartbeat lên `sensor/<dev>`.

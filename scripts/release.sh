@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build đa kiến trúc và đẩy reader, logger, api lên Docker Hub dưới cùng một phiên bản.
+# Build đa kiến trúc và đẩy reader, logger, api, flasher lên Docker Hub dưới cùng một phiên bản.
 # Dùng: ./scripts/release.sh 2.3
 set -euo pipefail
 
@@ -31,7 +31,7 @@ if ! info="$(docker info 2>/dev/null)" || [[ "$info" != *Username:* ]]; then
   exit 1
 fi
 
-TAG="$ver" docker buildx bake -f docker-compose.yml reader logger api \
+TAG="$ver" docker buildx bake -f docker-compose.yml reader logger api flasher \
   --set '*.platform=linux/amd64,linux/arm64,linux/arm/v7' --push
 
 cat <<MSG

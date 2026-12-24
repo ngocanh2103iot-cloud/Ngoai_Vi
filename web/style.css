@@ -119,6 +119,8 @@ main > section { min-width: 0; }
 .chart { height: 120px; border-radius: 4px; }
 
 .command { display: grid; gap: .5rem; margin-top: .75rem; padding-top: .75rem; border-top: 1px solid var(--line); }
+.ota { margin-top: .75rem; }
+.ota .command { margin-top: 0; }
 .params { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .5rem; }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 legend { padding: 0; font-size: .875rem; color: var(--muted); }

@@ -76,6 +76,23 @@ export function formatAge(seconds) {
 /** Tham số chỉ có hai giá trị (0/1): hiện hai nút thay cho ô số. */
 export const isBinary = (rule) => rule.type === "int" && rule.max - rule.min === 1;
 
+const OTA_LABELS = {
+  downloading: "Đang tải firmware", verifying: "Đang kiểm tra file", backup: "Đang sao lưu bản cũ",
+  flashing: "Đang ghi, không rút cáp", rebooting: "Đã ghi xong, chờ thiết bị online lại",
+  done: "Đã cập nhật xong", rolled_back: "Đã quay lại bản cũ", failed: "Cập nhật lỗi",
+};
+
+/** Tiến trình OTA trong một tin ack/<dev>. Trả {state, text, finished}, hoặc null nếu là ack của lệnh thường. */
+export function otaProgress(data) {
+  if (data.ack !== undefined || !Object.hasOwn(OTA_LABELS, data.ota)) return null;
+  const state = { done: "ok", rolled_back: "bad", failed: "bad" }[data.ota] ?? "wait";
+  const text = `${OTA_LABELS[data.ota]} (bản ${data.version})${data.detail ? `: ${data.detail}` : ""}`;
+  return { state, text, finished: state !== "wait" };
+}
+
+/** Cùng quy tắc với api. */
+export const validVersion = (text) => /^[0-9][0-9A-Za-z.-]{0,31}$/.test(text);
+
 /** Đọc meta/commands. Trả {commands} hoặc {error}. */
 export function parseMeta(text) {
   let data;

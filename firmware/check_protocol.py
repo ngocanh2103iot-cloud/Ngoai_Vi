@@ -18,12 +18,12 @@ for template in templates:
     is_error = '"err"' in template
     for seq in (0, 4294967295):
         for temp, hum in ((0.0, 0.0), (27.0, 65.0), (50.0, 100.0)):
-            args = (seq,) if is_error else (seq, temp, hum)
+            args = (seq, "1.1") if is_error else (seq, temp, hum, "1.1")
             line = template % args
             assert line.endswith("\n") and line.count("\n") == 1
             assert len(line.encode("utf-8")) <= 512
             payload = json.loads(line)
-            expected = {"dev": "quoc-dht", "seq": seq}
+            expected = {"dev": "quoc-dht", "seq": seq, "fw": "1.1"}
             if is_error:
                 expected["err"] = "read_fail"
             else:

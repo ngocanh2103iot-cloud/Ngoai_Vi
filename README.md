@@ -15,6 +15,7 @@ ESP ─USB─ reader ← cmd/<dev> ─ api ← POST /cmd  |  cloud/cmd ← EMQX 
 | [`reader`](reader/README.md) | quét cổng, đọc nhiều ESP, chuyển lệnh xuống đúng ESP |
 | [`logger`](logger/README.md) | ghi CSV |
 | [`api`](api/README.md) | kiểm tra và gửi lệnh (HTTP cổng 8000 và Cloud) |
+| [`portainer-agent`](portainer/README.md) | cho Portainer trên laptop quản lý container từ xa (cổng 9001, chỉ dùng trong LAN) |
 
 ## Chạy
 

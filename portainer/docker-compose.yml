@@ -1,0 +1,12 @@
+# Portainer Server: chỉ chạy trên laptop quản trị, không chạy trên máy Edge. Xem README.md.
+services:
+ portainer:
+  # phải cùng phiên bản với portainer-agent trong ../docker-compose.yml (tests/test_compose.py kiểm tra)
+  image: portainer/portainer-ce:${PORTAINER_VERSION:-2.45.6}
+  ports: ["9443:9443"]
+  volumes:
+   - portainer_data:/data
+  restart: unless-stopped
+
+volumes:
+ portainer_data:

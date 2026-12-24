@@ -3,7 +3,7 @@
 #include <math.h>
 
 // Điền GPIO nối DATA của DHT11 rồi bỏ // ở dòng dưới.
-// #define DHT_PIN
+#define DHT_PIN 5
 #ifndef DHT_PIN
 #error "Dien GPIO DATA cua DHT11 vao DHT_PIN truoc khi build"
 #endif

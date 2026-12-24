@@ -23,6 +23,7 @@ def published(monkeypatch):
     ('{"dev":"esp-dht","seq":42,"temp":27.0}', "data"),
     ('{"seq":1}', "data"),
     ('{"dev":"esp-oled","ack":"text"}', "ack"),
+    ('{"dev":"esp-lcd","hb":1}', "hb"),
     ("rst:0x1 (POWERON_RESET)", "text"),
     ("42", "text"),
     ('{"dev":"esp-dht","temp":NaN}', "text"),
@@ -31,7 +32,7 @@ def published(monkeypatch):
 def test_parse_line(line, kind):
     got, data = reader.parse_line(line)
     assert got == kind
-    assert (data is not None) == (kind in ("data", "ack"))
+    assert (data is not None) == (kind in ("data", "ack", "hb"))
 
 
 def test_data_and_ack_topics(published):
@@ -163,3 +164,41 @@ def test_permission_error_logged_once(published, monkeypatch, capsys):
     link.run()
     assert len(tries) == 3
     assert capsys.readouterr().out.count("không đủ quyền") == 1
+
+
+def test_heartbeat_only_sets_online(published, capsys):
+    link = reader.Link(U0)
+    for _ in range(3):
+        assert link.handle_line('{"dev":"esp-lcd","hb":1}')
+    assert published == [("status/esp-lcd", "online", True)]   # không có sensor/ hay topic khác
+    assert capsys.readouterr().out.count("heartbeat") == 1
+
+
+@pytest.mark.parametrize("line", ['{"dev":"esp-lcd","hb":1}', '{"dev":"esp-lcd","t":1}'])
+def test_offline_timeout_and_back(published, line):
+    def statuses():
+        return [p[1] for p in published if p == ("status/esp-lcd", p[1], True)]
+    link = reader.Link(U0)
+    link.handle_line(line)
+    link.check_timeout()
+    assert statuses() == ["online"]
+    link.last_valid -= reader.OFFLINE_TIMEOUT + 1
+    link.handle_line("ets Jun  8 2016")   # log khởi động không phải dòng hợp lệ
+    link.check_timeout()
+    link.check_timeout()
+    assert statuses() == ["online", "offline"]
+    assert reader.devs == {"esp-lcd": link}   # vẫn giữ tên và cổng
+    link.handle_line(line)
+    assert statuses() == ["online", "offline", "online"]
+
+
+def test_reconnect_republishes_real_status(published, monkeypatch):
+    monkeypatch.setattr(reader.mqttc, "subscribe", lambda topics: None)
+    a, b = reader.Link(U0), reader.Link(U1)
+    a.handle_line('{"dev":"esp-a","hb":1}')
+    b.handle_line('{"dev":"esp-b","hb":1}')
+    reader.set_online(b, False)
+    published.clear()
+    reader.on_connect(reader.mqttc, None, None, 0, None)
+    assert published == [("status/gateway", "online", True), ("status/esp-a", "online", True),
+                         ("status/esp-b", "offline", True)]

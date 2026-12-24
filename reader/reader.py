@@ -6,6 +6,7 @@ Giao thức: docs/protocol.md. Biến môi trường:
   ESP_GID        GID nhóm "esp" trên host (mặc định 2000)
   REQUIRE_ESP_GROUP  true (mặc định) = chỉ mở cổng thuộc nhóm esp; false = không kiểm tra
   SCAN_INTERVAL  số giây giữa hai lần quét (mặc định 2)
+  OFFLINE_TIMEOUT  số giây không có dòng hợp lệ thì báo offline (mặc định 15)
   BAUD           mặc định 115200
   MQTT_HOST      địa chỉ broker; để trống = chỉ in ra màn hình
   MQTT_PORT      mặc định 1883
@@ -38,6 +39,7 @@ ESP_GID = int(os.getenv("ESP_GID", "2000"))
 # chỉ "false" mới tắt: gõ sai thì vẫn kiểm tra
 REQUIRE_ESP_GROUP = os.getenv("REQUIRE_ESP_GROUP", "true").strip().lower() != "false"
 SCAN_INTERVAL = float(os.getenv("SCAN_INTERVAL", "2"))
+OFFLINE_TIMEOUT = float(os.getenv("OFFLINE_TIMEOUT", "15"))
 BAUD = int(os.getenv("BAUD", "115200"))
 MQTT_HOST = os.getenv("MQTT_HOST", "")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
@@ -62,7 +64,7 @@ def _reject_constant(name):
 
 
 def parse_line(line):
-    """Phân loại một dòng: ("data"|"ack", dict), ("text", None) hoặc ("garbage", None)."""
+    """Phân loại một dòng: ("data"|"ack"|"hb", dict), ("text", None) hoặc ("garbage", None)."""
     try:
         data = json.loads(line, parse_constant=_reject_constant)  # chặn NaN/Infinity
     except ValueError:
@@ -70,11 +72,22 @@ def parse_line(line):
         return ("garbage" if "\ufffd" in line else "text"), None
     if not isinstance(data, dict):
         return "text", None
+    if "hb" in data:
+        return "hb", data
     return ("ack" if "ack" in data else "data"), data
 
 
 def set_status(dev, state):
     mqttc.publish(f"status/{dev}", state, retain=True)
+
+
+def set_online(link, online):
+    """Đổi trạng thái thiết bị của cổng, chỉ publish khi thật sự thay đổi."""
+    with devs_lock:
+        if link.online != online:
+            link.online = online
+            set_status(link.dev, "online" if online else "offline")
+            link.log("online" if online else "offline")
 
 
 def identify(link, data):
@@ -95,22 +108,21 @@ def identify(link, data):
         release(link)
         devs[name] = link
         link.dev = name
-        set_status(name, "online")
+        set_online(link, True)
     if not valid:
         link.log(f"CẢNH BÁO: thiếu dev hoặc dev sai ({claimed!r}) → dùng tên dự phòng")
     elif name != claimed:
         link.log(f"CẢNH BÁO: {claimed} đang được cổng khác dùng → đổi tên")
-    link.log("online")
 
 
 def release(link):
     """Bỏ tên thiết bị khỏi cổng và báo offline."""
     with devs_lock:
         if link.dev:
-            link.log("offline")
+            set_online(link, False)
             del devs[link.dev]
-            set_status(link.dev, "offline")
             link.dev = None
+            link.hb_logged = False
 
 
 def port_name(path):
@@ -125,6 +137,9 @@ class Link(threading.Thread):
         super().__init__(name=port_name(path), daemon=True)
         self.path = path
         self.dev = None
+        self.online = False
+        self.last_valid = 0.0  # time.monotonic() của dòng hợp lệ gần nhất
+        self.hb_logged = False
         self.ser = None
         self.lock = threading.Lock()  # bảo vệ self.ser giữa thread MQTT và thread đọc
         self.stop = threading.Event()
@@ -180,6 +195,7 @@ class Link(threading.Thread):
         bad = 0
         buf = b""
         while not self.stop.is_set():
+            self.check_timeout()
             buf += s.readline(MAX_LINE + 1 - len(buf))
             if not buf.endswith(b"\n") and len(buf) <= MAX_LINE:
                 continue  # hết timeout giữa dòng: đợi phần còn lại
@@ -191,13 +207,26 @@ class Link(threading.Thread):
                 self.log(f"{MAX_BAD} dòng rác liên tiếp → đóng và mở lại cổng")
                 return
 
+    def check_timeout(self):
+        """Thiết bị im lặng quá lâu: báo offline nhưng vẫn giữ cổng và tên."""
+        if self.online and time.monotonic() - self.last_valid > OFFLINE_TIMEOUT:
+            self.log(f"không có dòng hợp lệ nào trong {OFFLINE_TIMEOUT:g}s")
+            set_online(self, False)
+
     def handle_line(self, line):
         """Trả về False nếu dòng là rác."""
         kind, data = parse_line(line)
         if data is None:
             self.log(f"[{kind}] {line[:120]}")
             return kind != "garbage"
+        self.last_valid = time.monotonic()
         identify(self, data)
+        set_online(self, True)
+        if kind == "hb":
+            if not self.hb_logged:
+                self.hb_logged = True
+                self.log("nhận heartbeat (các lần sau không log)")
+            return True
         self.log(line)
         data["ts"] = datetime.now().astimezone().isoformat(timespec="milliseconds")
         data["port"] = self.name
@@ -222,8 +251,8 @@ def on_connect(client, userdata, flags, reason_code, properties):
     log(f"MQTT kết nối {MQTT_HOST}:{MQTT_PORT} ({reason_code})")
     set_status(GATEWAY, "online")
     with devs_lock:
-        for dev in devs:  # broker có thể vừa khởi động lại và mất tin retain
-            set_status(dev, "online")
+        for dev, link in devs.items():  # broker có thể vừa khởi động lại và mất tin retain
+            set_status(dev, "online" if link.online else "offline")
     client.subscribe([("cmd/+", 0), ("status/+", 0)])
 
 

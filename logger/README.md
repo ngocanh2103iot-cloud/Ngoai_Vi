@@ -1,6 +1,7 @@
 # logger: ghi số liệu ra CSV
 
-Subscribe `sensor/+`, ghi thêm vào `data/sensor.csv`, tạo header nếu file mới. Tin không phải JSON bị bỏ qua.
+Subscribe `sensor/+`, ghi thêm vào `data/sensor.csv`, tạo header nếu file mới. Tin không phải JSON
+hoặc có trường `hb` (heartbeat) bị bỏ qua.
 
 ```
 time,dev,data

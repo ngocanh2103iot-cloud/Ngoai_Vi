@@ -27,8 +27,8 @@ def on_message(client, userdata, msg):
     except ValueError:  # gồm cả payload không phải UTF-8
         log(f"Bỏ qua tin không phải JSON: {msg.payload!r}")
         return
-    if not isinstance(data, dict):
-        return
+    if not isinstance(data, dict) or "hb" in data:
+        return  # heartbeat không phải số liệu; reader đã lọc, đây là phòng hờ
     new_file = not os.path.exists(CSV_PATH)
     with open(CSV_PATH, "a", newline="") as f:
         w = csv.writer(f)
@@ -41,8 +41,9 @@ def on_message(client, userdata, msg):
     log(f"Ghi [{dev}]: {data}")
 
 
-client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="logger")
-client.on_connect = on_connect
-client.on_message = on_message
-client.connect_async(MQTT_HOST, MQTT_PORT)
-client.loop_forever(retry_first_connection=True)
+if __name__ == "__main__":
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="logger")
+    client.on_connect = on_connect
+    client.on_message = on_message
+    client.connect_async(MQTT_HOST, MQTT_PORT)
+    client.loop_forever(retry_first_connection=True)

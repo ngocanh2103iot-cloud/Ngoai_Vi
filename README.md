@@ -60,8 +60,9 @@ trong git.
 - Lệnh qua `POST /cmd` và `cloud/cmd` phải có `dev`, và đúng kiểu (`"1"` không còn được nhận thay `1`).
 - Firmware phải gửi `dev` trong mọi dòng.
 - Reader bỏ `SERIAL_PORT`, `TOPIC_DATA`, `TOPIC_CMD` và tham số dòng lệnh; không còn cần `/dev/ttyESP`.
-- `READER_TAG` mặc định là `2.2`. Nếu trên Pi đang đặt tag cũ hơn (trong `.env` hoặc shell) thì phải đổi:
-  image 1.x không hiểu cấu hình compose mới, image 2.0 không kiểm tra nhóm `esp`.
+- `READER_TAG` mặc định là `2.3`. Nếu trên Pi đang đặt tag cũ hơn (trong `.env` hoặc shell) thì phải đổi:
+  image 1.x không hiểu cấu hình compose mới, image 2.0 không kiểm tra nhóm `esp`,
+  image 2.2 trở về trước đẩy heartbeat lên `sensor/<dev>`.
 - `api/commands.yaml` khai lệnh theo từng thiết bị; cấu trúc cũ không còn được nhận.
 
 ## Kiểm thử không cần phần cứng

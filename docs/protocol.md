@@ -10,15 +10,21 @@ Mỗi dòng là một object JSON UTF-8, kết thúc `\n`, tối đa 512 byte.
 | `seq` | không | Số nguyên tăng dần |
 | số liệu | không | Tên trường tùy ý, giá trị là số |
 | `err` | không | Chuỗi mô tả khi đọc cảm biến lỗi |
+| `hb` | dòng heartbeat | Báo còn sống, giá trị bất kỳ, thường là `1` |
 | `ack` | dòng xác nhận | Tên lệnh vừa thực hiện |
 
 ```json
 {"dev":"esp-dht","seq":42,"temp":27.0,"hum":65.0}
 {"dev":"esp-dht","seq":43,"err":"read_fail"}
 {"dev":"esp-oled","ack":"text"}
+{"dev":"esp-lcd","hb":1}
 ```
 
 `NaN`/`Infinity` không phải JSON: khi đọc lỗi hãy gửi `err`.
+
+Mỗi thiết bị phải gửi ít nhất một dòng hợp lệ (số liệu, `ack` hoặc heartbeat) trong 15 giây
+(`OFFLINE_TIMEOUT` của reader), nếu không sẽ bị báo `offline`. ESP không có số liệu định kỳ nên gửi
+heartbeat mỗi 5 giây. Không đặt `hb` chung dòng với số liệu hay `ack`: cả dòng sẽ không được publish.
 
 ## Xuống (Pi → ESP)
 
@@ -36,6 +42,7 @@ Danh sách lệnh: [`api/commands.yaml`](../api/commands.yaml).
 
 | Dòng nhận được | Xử lý |
 |---|---|
+| JSON có `hb` | định danh, giữ `online`; không publish |
 | JSON có `ack` | publish `ack/<dev>` |
 | JSON khác | publish `sensor/<dev>` |
 | Không phải object JSON (log khởi động) | ghi log, bỏ qua |
@@ -47,6 +54,7 @@ Danh sách lệnh: [`api/commands.yaml`](../api/commands.yaml).
 - Cổng đã có tên thì dòng thiếu `dev` được tính cho tên đó.
 - `dev` đổi trên cùng cổng: tên cũ `offline`, tên mới `online`.
 - Hai cổng cùng `dev`: cổng sau dùng `<dev>-dup-<cổng>`.
+- Quá 15 giây không có dòng hợp lệ: `offline` nhưng vẫn giữ cổng và tên; có dòng lại: `online`.
 - Tên cổng là đường dẫn bỏ `/dev/`, thay `/` bằng `-`: `ttyUSB0`, `pts-3`.
 
 ## Topic MQTT

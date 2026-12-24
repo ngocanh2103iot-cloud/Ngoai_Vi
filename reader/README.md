@@ -12,9 +12,10 @@ ESP với MQTT. Giao thức và topic: [docs/protocol.md](../docs/protocol.md).
 | `ESP_GID` | `2000` | GID nhóm `esp` trên host |
 | `REQUIRE_ESP_GROUP` | `true` | `false` = mở mọi cổng quét được, không kiểm tra nhóm |
 | `SCAN_INTERVAL` | `2` | giây |
+| `OFFLINE_TIMEOUT` | `15` | giây không có dòng hợp lệ thì báo `offline` |
 | `BAUD` | `115200` | chung cho mọi cổng |
 | `MQTT_HOST`, `MQTT_PORT` | rỗng, `1883` | host rỗng = chỉ in ra màn hình |
-| `APP_VERSION` | `2.2` | đặt lúc build, in khi khởi động |
+| `APP_VERSION` | `2.3` | đặt lúc build, in khi khởi động |
 
 ## Dockerfile
 
@@ -36,6 +37,16 @@ serial USB cùng nhóm thiết bị mặc định của Docker (`null`, `zero`, 
 phím, camera không mở được. Hai điểm còn hở so với `devices:`: container dùng chung `/dev/pts` và
 `/dev/shm` với máy chủ, chỉ còn quyền file bảo vệ; user `edge` có uid 1000, thường trùng uid của
 người dùng trên Pi. Không dùng `privileged`.
+
+## Heartbeat và timeout
+
+- Dòng có trường `hb`, ví dụ `{"dev":"esp-lcd","hb":1}`, chỉ dùng để định danh và giữ `online`. Reader
+  không publish dòng này lên topic nào và chỉ log lần đầu của mỗi lần kết nối.
+- Quá `OFFLINE_TIMEOUT` giây không có dòng hợp lệ (số liệu, heartbeat hoặc `ack`) thì
+  `status/<dev>` thành `offline`. Cổng vẫn mở, có dòng hợp lệ lại thì `online` ngay. Log khởi động và rác
+  không tính là dòng hợp lệ.
+- ESP chỉ nhận lệnh (LCD, OLED) phải gửi heartbeat, nếu không sẽ bị coi là offline và `api` trả 409.
+  Nên gửi mỗi 5 giây để mất một, hai dòng vẫn không bị báo offline.
 
 ## Cô lập cổng bằng nhóm esp
 
@@ -78,12 +89,12 @@ với compose phải:
 
 Thử cả stack: xem [README gốc](../README.md#kiểm-thử-không-cần-phần-cứng).
 
-## Phát hành 2.2
+## Phát hành 2.3
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
-  --build-arg APP_VERSION=2.2 \
-  -t glitchyspider4662/ngoaivi-reader:2.2 --push ./reader
+  --build-arg APP_VERSION=2.3 \
+  -t glitchyspider4662/ngoaivi-reader:2.3 --push ./reader
 ```
 
 ## Quyết định thiết kế

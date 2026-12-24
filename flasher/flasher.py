@@ -1,7 +1,7 @@
 """flasher: nạp firmware ESP qua cổng serial mà reader đã nhả (docs/protocol.md, mục OTA).
 
 Biến môi trường:
-  OTA_CONFIRM_S  số giây chờ thiết bị online lại sau khi nạp (mặc định 30)
+  OTA_CONFIRM_S  số giây chờ cổng vừa nạp gửi một dòng hợp lệ (mặc định 30)
   OTA_BAUD       tốc độ nạp (mặc định 460800, như PlatformIO dùng cho esp32dev)
   MQTT_HOST, MQTT_PORT
 """
@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -31,6 +32,10 @@ RELEASE_WAIT_S = 20   # chờ reader nhả cổng: một nhịp quét (2 s) + đ
 MARGIN_S = 10         # xong trước hạn của reader ngần này giây, để không bao giờ hai bên cùng mở cổng
 MIN_FLASH_S = 120     # còn ít hơn thì không bắt đầu ghi: phải đủ cho cả ghi lẫn khôi phục
 SECTOR = 4096
+IMAGE_MAGIC = 0xE9
+# mã chip trong header ảnh, theo esptool 5.7.0 (IMAGE_CHIP_ID); header của ESP8266 không có mã này
+IMAGE_CHIPS = {0: "esp32", 2: "esp32s2", 5: "esp32c3", 9: "esp32s3", 12: "esp32c2", 13: "esp32c6", 16: "esp32h2",
+               18: "esp32p4", 20: "esp32c61", 23: "esp32c5", 25: "esp32h21", 28: "esp32h4", 31: "esp32e22", 32: "esp32s31"}
 
 specs = {}  # dev → yêu cầu mới nhất, chờ reader nhả cổng; chỉ thread MQTT dùng
 jobs = {}   # dev → Job đang chạy
@@ -47,6 +52,25 @@ class OtaError(Exception):
     pass
 
 
+def image_chip(path):
+    """Loại chip mà ảnh firmware dành cho, đọc từ header."""
+    with open(path, "rb") as f:
+        header = f.read(24)
+    if len(header) < 24 or header[0] != IMAGE_MAGIC:
+        raise OtaError("file không phải ảnh firmware ESP (byte đầu phải là 0xE9)")
+    # ESP8266: byte 8-11 là địa chỉ nạp của đoạn đầu tiên (RAM hoặc flash); chip khác: cấu hình chân SPI
+    if 0x3FFE8000 <= int.from_bytes(header[8:12], "little") < 0x40400000:
+        return "esp8266"
+    chip_id = int.from_bytes(header[12:14], "little")
+    if chip_id not in IMAGE_CHIPS:
+        raise OtaError(f"file ghi mã chip lạ ({chip_id})")
+    return IMAGE_CHIPS[chip_id]
+
+
+def app_offset(chip):
+    return 0x0 if chip == "esp8266" else 0x10000   # cùng giá trị với đường Release (docs/ota.md)
+
+
 class Job(threading.Thread):
     """Một lần OTA. Chỉ chạm vào self.port trong lúc reader đang nhả cổng (giữa released và give_back)."""
 
@@ -54,11 +78,12 @@ class Job(threading.Thread):
         super().__init__(name=dev, daemon=True)
         self.dev = dev
         self.url, self.sha256 = spec["url"], spec["sha256"]
-        self.size, self.offset = int(spec["size"]), int(spec["offset"], 16)
-        self.chip, self.version = spec["chip"], spec["version"]
+        self.size, self.version = int(spec["size"]), spec["version"]
+        self.chip = spec.get("chip")      # None: file từ web, hỏi chip đang cắm rồi mới biết offset
+        self.offset = int(spec["offset"], 16) if self.chip else None
         self.released = queue.Queue()     # payload của ota/<dev>/released
-        self.confirming = threading.Event()
-        self.online = threading.Event()
+        self.alive = threading.Event()    # cổng vừa trả đã gửi một dòng hợp lệ
+        self.alive_dev = None             # tên trong dòng đó
         self.port = None
         self.deadline = 0.0
         self.holding = False              # reader đang nhả cổng cho mình
@@ -81,6 +106,7 @@ class Job(threading.Thread):
         """Trả cổng cho reader; result = "done" hoặc "failed"."""
         if self.holding:
             self.holding = False
+            self.alive.clear()
             mqttc.publish(f"ota/{self.dev}/{result}", json.dumps({"version": self.version}), qos=1)
 
     def left(self):
@@ -88,7 +114,7 @@ class Job(threading.Thread):
 
     def esptool(self, *args, timeout):
         assert self.holding, "cổng chưa được reader nhả"
-        cmd = [sys.executable, "-m", "esptool", "--chip", self.chip, "--port", self.port, "--baud", OTA_BAUD,
+        cmd = [sys.executable, "-m", "esptool", "--chip", self.chip or "auto", "--port", self.port, "--baud", OTA_BAUD,
                "--before", "default-reset", "--after", "hard-reset", *map(str, args)]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(timeout, 0))
@@ -99,6 +125,7 @@ class Job(threading.Thread):
             # sau dòng lỗi esptool còn in thêm dòng gợi ý
             errors = [line for line in (r.stdout + r.stderr).splitlines() if "error" in line.lower()]
             raise OtaError(f"esptool {args[0]}: {errors[-1][:200] if errors else f'mã {r.returncode}'}")
+        return r.stdout
 
     def write(self, path, timeout):
         # write-flash tự đọc lại và so hash; chỉ xóa các sector sẽ ghi
@@ -129,10 +156,27 @@ class Job(threading.Thread):
         if digest.hexdigest() != self.sha256:
             raise OtaError("sai sha256")
 
-    def wait_online(self):
-        self.online.clear()
-        self.confirming.set()
-        return self.online.wait(OTA_CONFIRM_S)
+    def check_chip(self, path):
+        """So chip trong header với chip đang cắm (với bản Release: esptool --chip kiểm tra chip ở bước sao lưu)."""
+        image = image_chip(path)
+        if self.chip is None:
+            try:
+                found = re.search(r"Connected to (ESP[\w-]+)", self.esptool("chip-id", timeout=self.left() - MIN_FLASH_S))
+            except OtaError:
+                self.reset_esp()
+                raise
+            if not found:
+                raise OtaError("esptool không cho biết loại chip")
+            self.chip = found[1].lower().replace("-", "")
+            self.offset = app_offset(self.chip)
+        if image != self.chip:
+            raise OtaError(f"file dành cho {image}, chip đang cắm là {self.chip}")
+
+    def wait_alive(self):
+        return self.alive.wait(OTA_CONFIRM_S)
+
+    def report_done(self):
+        self.report("done", "" if self.alive_dev == self.dev else f"thiết bị giờ có tên {self.alive_dev}")
 
     def run(self):
         try:
@@ -149,6 +193,7 @@ class Job(threading.Thread):
         self.wait_released()     # đã có sẵn: Job chỉ được tạo khi reader nhả cổng
         self.report("downloading")
         self.download(new)
+        self.check_chip(new)
         self.report("backup")
         try:
             self.esptool("read-flash", hex(self.offset), -(-self.size // SECTOR) * SECTOR, backup,
@@ -167,17 +212,19 @@ class Job(threading.Thread):
             return
         self.report("rebooting")
         self.give_back("done")
-        if self.wait_online():
-            self.report("done")
+        if self.wait_alive():
+            self.report_done()
             return
-        self.confirming.clear()
         # firmware mới không lên tiếng: xin lại đúng cổng vừa nạp
         mqttc.publish(f"ota/{self.dev}", json.dumps({"version": self.version, "port": self.port, "rollback": True}))
         try:
             self.wait_released()
         except OtaError as e:
-            raise OtaError(f"không thấy online sau {OTA_CONFIRM_S:g}s và không khôi phục được: {e}") from None
-        self.restore(backup, f"không thấy online sau {OTA_CONFIRM_S:g}s")
+            if self.alive.is_set():   # lên tiếng muộn, đúng lúc đang xin lại cổng
+                self.report_done()
+                return
+            raise OtaError(f"cổng im lặng sau {OTA_CONFIRM_S:g}s và không khôi phục được: {e}") from None
+        self.restore(backup, f"cổng im lặng sau {OTA_CONFIRM_S:g}s")
 
     def restore(self, backup, reason):
         try:
@@ -185,26 +232,26 @@ class Job(threading.Thread):
         except OtaError as e:
             raise OtaError(f"{reason}; khôi phục bản cũ cũng lỗi, cần nạp bằng dây: {e}") from None
         self.give_back("failed")
-        back = "thiết bị đã online lại" if self.wait_online() else "chưa thấy thiết bị online lại"
+        back = "thiết bị đã gửi dữ liệu lại" if self.wait_alive() else "chưa thấy thiết bị gửi dữ liệu lại"
         self.report("rolled_back", f"{reason}; đã nạp lại bản cũ, {back}")
 
 
 def on_connect(client, userdata, flags, reason_code, properties):
     log(f"MQTT kết nối {MQTT_HOST}:{MQTT_PORT} ({reason_code})")
-    client.subscribe([("ota/+", 1), ("ota/+/released", 1), ("sensor/+", 0), ("status/+", 0)])
+    client.subscribe([("ota/+", 1), ("ota/+/released", 1), ("ota/+/alive", 1)])
 
 
 def on_message(client, userdata, msg):
-    kind, dev, *action = msg.topic.split("/")
+    _, dev, *action = msg.topic.split("/")
     with jobs_lock:
         job = jobs.get(dev)
-    if kind != "ota":
-        # tin retain là trạng thái cũ, không chứng minh firmware mới đang chạy
-        if job and job.confirming.is_set() and not msg.retain and (kind == "sensor" or msg.payload == b"online"):
-            job.online.set()
-        return
     try:
         data = json.loads(msg.payload)
+        if action == ["alive"]:
+            if job and data["port"] == job.port:
+                job.alive_dev = data["dev"]
+                job.alive.set()
+            return
         if not action:
             if not data.get("rollback"):   # rollback là yêu cầu do chính flasher gửi cho reader
                 specs[dev] = data
@@ -221,7 +268,7 @@ def on_message(client, userdata, msg):
         job.released.put(released)
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         log(f"[{dev}] bỏ qua {msg.topic}: {type(e).__name__}: {e}")
-        if action:   # không dùng tới thì trả cổng ngay, đừng để reader đợi hết hạn
+        if action == ["released"]:   # không dùng tới thì trả cổng ngay, đừng để reader đợi hết hạn
             client.publish(f"ota/{dev}/failed", "{}", qos=1)
 
 

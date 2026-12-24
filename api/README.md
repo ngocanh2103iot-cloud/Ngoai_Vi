@@ -6,6 +6,7 @@ Nhận lệnh từ HTTP và từ Cloud (`cloud/cmd`), kiểm tra bằng cùng m�
 |---|---|
 | `POST /cmd` | `{"dev":"esp-dht","cmd":"led","value":1}` → 200; lệnh sai 422; thiết bị offline 409 |
 | `POST /ota` | `{"dev":"quoc-dht","version":"1.1"}` → 202; xem [OTA](#ota) |
+| `GET /firmware/<id>` | file từ web đã ghép xong, cho flasher tải; chỉ có trong lúc nạp |
 | `GET /devices` | `[{"dev":"esp-dht","status":"online"}]` |
 | `GET /health` | `{"version":"2.6","mqtt_connected":true}` |
 
@@ -47,6 +48,14 @@ vào được.
 | 422 | sai định dạng, `ota.yaml` không khai thiết bị, manifest hỏng hoặc của thiết bị khác |
 | 502 / 503 | không tải được từ GitHub / chưa nối được broker |
 
+### File .bin từ web
+
+Các [gói file](../docs/protocol.md#gói-file-bin) từ `cloud/cmd` được ghép trong thư mục tạm, kiểm tra, rồi giao cho reader và
+flasher như trên. Ghép ở api chứ không ở flasher vì api đã nghe `cloud/cmd`, đã biết thiết bị nào online và đang giữ khóa
+"mỗi thiết bị một OTA". flasher tải file từ api bằng đúng đường tải của Release nên không cần volume chung.
+
+File bị xóa khi OTA kết thúc hoặc phiên bị hủy.
+
 ## Dockerfile
 
 `python:3.11-slim`, FastAPI + uvicorn + paho-mqtt + pyyaml, copy cả `commands.yaml` và `ota.yaml`, chạy bằng user `edge`.
@@ -54,7 +63,8 @@ vào được.
 ## Khối compose
 
 - `ports: 8000:8000`: mở ra mạng LAN và **không có xác thực**.
-- Biến môi trường: `MQTT_HOST`, `MQTT_PORT`, `TOPIC_CLOUD` (`cloud/cmd`).
+- Biến môi trường: `MQTT_HOST`, `MQTT_PORT`, `TOPIC_CLOUD` (`cloud/cmd`), `UPLOAD_TIMEOUT_S` (`120`), `UPLOAD_MAX_BYTES`
+  (`2097152`), `API_URL` (`http://api:8000`, địa chỉ flasher dùng để tải file).
 
 ## Chạy thử
 

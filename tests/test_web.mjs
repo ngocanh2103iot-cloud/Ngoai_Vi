@@ -1,7 +1,7 @@
 // Chạy: node --test tests/test_web.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkParam, decimals, formatAge, formatNumber, isBinary, lostBetween, numericFields, otaProgress, parseMeta, presence, Series, validVersion } from "../web/logic.js";
+import { checkParam, CHUNK_SIZE, decimals, firmwareProblem, formatAge, formatNumber, isBinary, lostBetween, MAX_FIRMWARE, numericFields, otaProgress, parseMeta, presence, Series, toHex, uploadChunks, validVersion } from "../web/logic.js";
 
 test("checkParam giống api", () => {
   const int = { type: "int", min: 0, max: 1 }, str = { type: "str", max_len: 3, ascii: true };
@@ -93,3 +93,25 @@ test("validVersion giống api", () => {
   for (const ok of ["1.1", "2", "1.0-rc1"]) assert.ok(validVersion(ok), ok);
   for (const bad of ["", "v1", "1/2", "1 1", "1".repeat(33)]) assert.ok(!validVersion(bad), bad);
 });
+
+test("uploadChunks: ghép lại đúng file, đủ trường, vừa giới hạn tin của broker", () => {
+  const bytes = Uint8Array.from({ length: 2 * CHUNK_SIZE + 5 }, (_, i) => i * 7);
+  const texts = [...uploadChunks({ dev: "a", upload: "id", sha256: "s", bytes })];
+  const packets = texts.map((t) => JSON.parse(t));
+  assert.deepEqual(packets.map(({ data, ...rest }) => rest),
+    [0, 1, 2].map((seq) => ({ upload: "id", dev: "a", seq, total: 3, size: bytes.length, sha256: "s" })));
+  assert.deepEqual(Buffer.concat(packets.map((p) => Buffer.from(p.data, "base64"))), Buffer.from(bytes));
+  assert.ok(texts.every((t) => t.length < 100_000));
+  assert.equal([...uploadChunks({ bytes: bytes.subarray(0, 8) }, 4)].length, 2);     // chia hết: không có gói rỗng
+  assert.ok(MAX_FIRMWARE / CHUNK_SIZE <= 256);        // Chunk.total của api
+});
+
+test("firmwareProblem", () => {
+  assert.equal(firmwareProblem(Uint8Array.of(0xe9, 1)), null);
+  for (const bad of [[], [0x7f, 0xe9], [0]]) assert.match(firmwareProblem(Uint8Array.from(bad)), /0xE9/);
+  const big = new Uint8Array(MAX_FIRMWARE + 1).fill(0xe9);
+  assert.match(firmwareProblem(big), /tối đa/);
+  assert.equal(firmwareProblem(big.subarray(1)), null);
+});
+
+test("toHex", () => assert.equal(toHex(Uint8Array.of(0, 15, 255)), "000fff"));

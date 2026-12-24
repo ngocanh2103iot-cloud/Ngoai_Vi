@@ -50,6 +50,8 @@ services:
     APP_VERSION: ${TAG:-2.6}
   environment:
    - MQTT_HOST=mosquitto
+   - UPLOAD_TIMEOUT_S=${UPLOAD_TIMEOUT_S:-120}      # nạp file .bin từ web: hạn nhận đủ gói
+   - UPLOAD_MAX_BYTES=${UPLOAD_MAX_BYTES:-2097152}
   ports: ["8000:8000"]
   volumes:
    - /etc/localtime:/etc/localtime:ro

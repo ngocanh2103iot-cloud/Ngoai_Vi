@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -269,3 +271,122 @@ def test_bad_ota_yaml(tmp_path, capsys):
         path.write_text(text)
         assert api.load_ota(path) == ("", {})
         assert "từ chối mọi OTA" in capsys.readouterr().out
+
+
+# ---------- file .bin từ web ----------
+
+FILE = b"\xe9" + bytes(range(256)) * 10       # 2561 byte
+
+
+@pytest.fixture
+def up(ota, monkeypatch):
+    for name in ("uploads", "firmwares"):
+        monkeypatch.setattr(api, name, {})
+    monkeypatch.setattr(api, "ended", api.deque(maxlen=100))
+    timers = []
+
+    def timer(seconds, run, args):
+        timers.append(SimpleNamespace(seconds=seconds, fire=lambda: run(*args), start=lambda: None, cancel=lambda: None))
+        return timers[-1]
+    monkeypatch.setattr(api.threading, "Timer", timer)
+
+    def chunks(upload="a" * 32, dev=DEV, content=FILE, step=1000, **change):
+        total = -(-len(content) // step)
+        return [{"upload": upload, "dev": dev, "seq": i, "total": total, "size": len(content),
+                 "sha256": hashlib.sha256(content).hexdigest(),
+                 "data": base64.b64encode(content[i * step:(i + 1) * step]).decode(), **change} for i in range(total)]
+
+    def cloud(*packets):
+        for c in packets:
+            api.on_message(None, None, SimpleNamespace(topic="cloud/cmd", payload=json.dumps(c).encode()))
+    acks = lambda: [(d["ota"], d["upload"][0]) for t, p in ota.sent if t == f"ack/{DEV}" for d in [json.loads(p)]]
+    detail = lambda: json.loads(ota.sent[-1][1])["detail"]
+    jobs = lambda: [json.loads(p) for t, p in ota.sent if t == f"ota/{DEV}"]
+    yield SimpleNamespace(chunks=chunks, cloud=cloud, acks=acks, detail=detail, jobs=jobs, timers=timers, sent=ota.sent)
+    for u in [*api.uploads.values(), *api.firmwares.values()]:
+        u.dir.cleanup()
+
+
+@pytest.mark.parametrize("order", [[0, 1, 2], [2, 0, 1], [0, 0, 1, 1, 2, 2]])     # đúng, lộn thứ tự, lặp (QoS 1)
+def test_upload_joins_and_starts_ota(up, order):
+    packets = up.chunks()
+    up.cloud(*[packets[i] for i in order[:-1]])
+    assert up.acks() == [("uploading", "a")]
+    up.cloud(packets[order[-1]], *packets)          # gói đến muộn sau khi xong không mở phiên mới
+    sha = hashlib.sha256(FILE).hexdigest()
+    assert up.jobs() == [{"url": "http://api:8000/firmware/" + "a" * 32, "sha256": sha, "size": len(FILE),
+                          "version": f"upload-{sha[:8]}"}]
+    assert up.acks() == [("uploading", "a")] and api.uploads == {}
+    assert http.get("/firmware/" + "a" * 32).content == FILE
+    assert http.get("/firmware/" + "b" * 32).status_code == 404
+    assert post_ota().status_code == 409            # OTA từ Release phải chờ
+    folder = Path(api.firmwares[DEV].dir.name)
+    api.on_message(None, None, SimpleNamespace(topic=f"ack/{DEV}", payload=b'{"ota":"done"}'))
+    assert not folder.exists() and api.firmwares == {} and api.ota_busy == {}
+
+
+def test_upload_timeout_with_missing_chunk(up):
+    packets = up.chunks()
+    up.cloud(packets[0], packets[2])
+    folder = Path(api.uploads[DEV].dir.name)
+    [timer] = up.timers
+    assert timer.seconds == 120
+    timer.fire()
+    assert up.acks()[-1] == ("rejected", "a") and "2/3" in up.detail()
+    assert up.jobs() == [] and api.uploads == {} and api.ota_busy == {} and not folder.exists()
+    up.cloud(packets[1])                            # gói thiếu đến sau khi đã hủy
+    assert len(up.acks()) == 2 and api.uploads == {}
+    up.cloud(*up.chunks("b" * 32))                  # phiên mới chạy được ngay
+    assert len(up.jobs()) == 1
+    timer.fire()                                    # hẹn giờ cũ không đụng phiên khác
+    assert up.acks()[-1] == ("uploading", "b")
+
+
+@pytest.mark.parametrize("change,detail", [
+    ({"sha256": "0" * 64}, "sha256"), ({"size": len(FILE) + 1}, "không đủ"), ({"size": 1500}, "nhiều hơn"),
+    ({"size": 2 * 1024 * 1024 + 1}, "tối đa"), ({"data": "%%%"}, ""),
+])
+def test_upload_bad_file(up, change, detail):
+    up.cloud(*up.chunks(**change))
+    assert [a for a in up.acks() if a[0] == "rejected"] == [("rejected", "a")] and detail in up.detail()
+    assert up.jobs() == [] and api.uploads == {} and api.ota_busy == {}
+
+
+def test_upload_changed_header_midway(up):
+    first, second, _ = up.chunks()
+    up.cloud(first, {**second, "total": 4})
+    assert up.acks()[-1] == ("rejected", "a") and up.jobs() == []
+
+
+def test_two_uploads_same_device(up):
+    first, second = up.chunks("a" * 32), up.chunks("b" * 32)
+    up.cloud(first[0], *second, *first[1:])
+    assert up.acks() == [("uploading", "a"), ("rejected", "b")]     # báo từ chối đúng một lần
+    assert len(up.jobs()) == 1 and up.jobs()[0]["url"].endswith("a" * 32)
+    up.cloud(*up.chunks("c" * 32))                  # đang nạp
+    assert up.acks()[-1] == ("rejected", "c") and len(up.jobs()) == 1
+    api.on_message(None, None, SimpleNamespace(topic=f"ack/{DEV}", payload=json.dumps(
+        {"ota": "rejected", "upload": "c" * 32}).encode()))
+    assert DEV in api.ota_busy                      # "rejected" không mở khóa lần đang chạy
+
+
+def test_upload_for_device_not_here_is_silent(up, capsys):
+    up.cloud(*up.chunks(dev="esp-khac"))            # thiết bị của máy Edge khác
+    api.status[DEV] = "offline"
+    up.cloud(*up.chunks("b" * 32))
+    assert up.sent == [] and api.uploads == {}
+
+
+@pytest.mark.parametrize("change", [
+    {"upload": "../x"}, {"dev": "../x"}, {"total": 257}, {"total": 0}, {"seq": -1}, {"size": 0}, {"url": "x"}, {"sha256": "x"},
+])
+def test_upload_bad_packet_is_dropped(up, capsys, change):
+    up.cloud(up.chunks(**change)[0])
+    out = capsys.readouterr().out
+    assert "TỪ CHỐI gói file" in out and len(out) < 300 and up.sent == []
+
+
+def test_upload_broker_down(up, monkeypatch):
+    monkeypatch.setattr(api.mqttc, "publish", lambda topic, payload: SimpleNamespace(rc=4))
+    up.cloud(*up.chunks())
+    assert api.firmwares == {} and api.uploads == {} and api.ota_busy == {}

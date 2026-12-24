@@ -46,8 +46,14 @@ Thẻ thiết bị hiện phiên bản firmware nếu ESP gửi trường `fw`. 
 (ví dụ `1.1`), gửi `{"dev":"...","ota":"1.1"}` vào `cloud/cmd` và hiện tiến trình từ `ack/<dev>`. Chi tiết:
 [docs/ota.md](../docs/ota.md).
 
-**Không cần thêm quyền ACL:** yêu cầu đi qua `cloud/cmd` và tiến trình về qua `ack/#`, tài khoản `dashboard` đã có cả
-hai. Vì vậy ai có mật khẩu này cũng yêu cầu được OTA, nhưng chỉ tới các bản đã phát hành trong repo.
+**Nạp file .bin** gửi thẳng một file từ máy bạn: chọn file, gõ lại tên thiết bị, bấm nạp. Cách dùng và giới hạn:
+[docs/ota.md](../docs/ota.md#nạp-file-bin-từ-web). Cần api, reader và flasher phát hành cùng bản có tính năng này; api cũ
+thì trang báo lỗi sau 10 giây. Trang phải mở qua `https` hoặc `localhost` thì trình duyệt mới tính được sha256.
+
+**Không cần thêm quyền ACL:** cả yêu cầu lẫn gói file đều đi qua `cloud/cmd`, tiến trình về qua `ack/#`, tài khoản
+`dashboard` đã có cả hai. Nếu quyền Publish `cloud/cmd` trên EMQX có giới hạn QoS thì phải cho cả QoS 1.
+
+Vì vậy **ai có mật khẩu này đều nạp được firmware bất kỳ** vào các ESP đang online.
 
 Ở chế độ demo, nhập `9` để xem trường hợp quay lại bản cũ.
 
@@ -97,7 +103,7 @@ Tạo user EMQX riêng cho trang web. **Không dùng tài khoản của bridge.*
   đó đều đọc được, và các trang khác cùng tên miền `<tài khoản>.github.io` cũng vậy.
 - An toàn dựa vào hai lớp: ACL ở trên giới hạn user làm được gì, và api trên Edge kiểm tra mọi lệnh theo
   `commands.yaml`. Kiểm tra trên trình duyệt chỉ để báo lỗi sớm.
-- Ai có mật khẩu này vẫn gửi được mọi lệnh hợp lệ. Lộ thì đổi mật khẩu user `dashboard` trên EMQX.
+- Ai có mật khẩu này vẫn gửi được mọi lệnh hợp lệ và nạp được firmware bất kỳ vào ESP. Lộ thì đổi mật khẩu user `dashboard` trên EMQX.
 
 ## Giới hạn
 

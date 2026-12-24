@@ -238,6 +238,7 @@ def test_status_refreshed_periodically(published, monkeypatch):
 def ota(ports, published, monkeypatch):
     """Hai cổng đang chạy; ota.send() giả lập tin MQTT rồi chạy một nhịp của vòng chính."""
     monkeypatch.setattr(reader, "held", {})
+    monkeypatch.setattr(reader, "returned", {})
     ports.gids.update({U0: 2000, U1: 2000})
     ports.scan()
     wait_for(lambda: reader.devs.keys() == {"esp-0", "esp-1"})
@@ -271,6 +272,7 @@ def test_ota_release_and_take_back(ota, published, result):
     assert [p[0] for p in published].count("ota/esp-1/released") == 1
     ota.send(f"ota/esp-1/{result}")
     wait_for(lambda: published[-1] == ("status/esp-1", "online", True))
+    assert reader.returned == {U1: "esp-1"}         # dòng hợp lệ đầu tiên của cổng này sẽ được báo cho flasher
     assert ota.links[U0] is kept and kept.is_alive()
     assert ("status/esp-0", "offline", True) not in published
     assert ota.acks() == []
@@ -297,3 +299,20 @@ def test_ota_rollback_by_port(ota, published):
     ota.send("ota/esp-1", version="1.1", port=U1, rollback=True)
     assert published[-1][0] == "ota/esp-1/released"
     assert reader.held.keys() == {U1}
+
+
+@pytest.mark.parametrize("line,name", [
+    ('{"dev":"esp-new","temp":1}', "esp-new"), ('{"dev":"esp-new","hb":1}', "esp-new"),
+    ('{"temp":1}', "unknown-ttyUSB1"),
+])
+def test_first_valid_line_after_flashing_is_reported_once(published, monkeypatch, line, name):
+    monkeypatch.setattr(reader, "returned", {U1: "esp-old"})
+    link, other = reader.Link(U1), reader.Link(U0)
+    other.handle_line('{"dev":"esp-0","hb":1}')    # cổng khác
+    link.handle_line("ets Jul 29 2019 12:21:46")   # log khởi động không tính
+    alive = lambda: [json.loads(p[1]) for p in published if p[0] == "ota/esp-old/alive"]
+    assert alive() == []
+    link.handle_line(line)
+    link.handle_line(line)
+    assert alive() == [{"port": U1, "dev": name}]
+    assert not any(p[0] == "status/esp-old" for p in published)     # tên cũ giữ nguyên offline từ lúc nhả cổng

@@ -121,6 +121,11 @@ main > section { min-width: 0; }
 .command { display: grid; gap: .5rem; margin-top: .75rem; padding-top: .75rem; border-top: 1px solid var(--line); }
 .ota { margin-top: .75rem; }
 .ota .command { margin-top: 0; }
+.ota .command + .command { margin-top: .75rem; }
+.ota input[type="file"] { padding: .5rem .75rem; font-size: .875rem; }
+.ota .hint.bad { color: var(--bad); }
+.ota progress { display: block; width: 100%; margin-top: .75rem; accent-color: var(--accent); }
+.ota .result { margin-top: .5rem; }
 .params { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .5rem; }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 legend { padding: 0; font-size: .875rem; color: var(--muted); }

@@ -55,6 +55,7 @@ DEV_RE = re.compile(r"[a-z0-9-]{1,32}")
 GATEWAY = "gateway"  # status/gateway là của chính reader, ESP không được dùng tên này
 
 devs = {}  # dev → Link đang giữ tên đó
+returned = {}  # đường dẫn cổng flasher vừa trả → dev của yêu cầu OTA, chờ dòng hợp lệ đầu tiên
 held = {}  # đường dẫn cổng đang nhả cho flasher → (dev, version, hạn trả); chỉ thread chính dùng
 ota_inbox = queue.SimpleQueue()  # (dev, việc, payload) từ thread MQTT, xử lý ở vòng quét
 devs_lock = threading.RLock()  # giữ cả khi publish status để online/offline không đảo thứ tự
@@ -241,6 +242,9 @@ class Link(threading.Thread):
         self.last_valid = time.monotonic()
         identify(self, data)
         set_online(self, True)
+        ota_dev = returned.pop(self.path, None)
+        if ota_dev:   # flasher chờ tin này; dev có thể đã đổi theo firmware mới
+            mqttc.publish(f"ota/{ota_dev}/alive", json.dumps({"port": self.path, "dev": self.dev}), qos=1)
         if kind == "hb":
             if not self.hb_logged:
                 self.hb_logged = True
@@ -389,6 +393,7 @@ def handle_ota(links):
             continue
         for path in [p for p, (d, _, _) in held.items() if d == dev]:
             del held[path]
+            returned[path] = dev
             log(f"flasher trả cổng ({action})", port_name(path), dev)
     for path, (dev, version, deadline) in list(held.items()):
         if time.monotonic() > deadline:

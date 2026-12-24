@@ -67,10 +67,11 @@ Danh sách lệnh: [`api/commands.yaml`](../api/commands.yaml).
 | `status/<dev>` | reader → | có | `online` / `offline` |
 | `status/gateway` | reader → | có | trạng thái của reader, kèm Last Will |
 | `cmd/<dev>` | api → reader | không | lệnh xuống ESP |
-| `cloud/cmd` | Cloud → api | không | lệnh kèm `dev`, chưa kiểm tra; có trường `ota` thì là [yêu cầu OTA](#ota-cập-nhật-firmware) |
+| `cloud/cmd` | Cloud → api | không | lệnh kèm `dev`, chưa kiểm tra; có trường `ota` thì là [yêu cầu OTA](#ota-cập-nhật-firmware), có `upload` thì là [gói file](#gói-file-bin) |
 | `ota/<dev>` | api, flasher → reader, flasher | không | yêu cầu OTA hoặc rollback |
 | `ota/<dev>/released` | reader → flasher | không | reader đã đóng cổng |
 | `ota/<dev>/done`, `ota/<dev>/failed` | flasher → reader | không | flasher đã đóng cổng, reader mở lại |
+| `ota/<dev>/alive` | reader → flasher | không | cổng vừa trả đã gửi dòng hợp lệ đầu tiên |
 | `meta/commands` | api → | có | danh sách lệnh hợp lệ, QoS 1 (bridge đẩy lên Cloud) |
 
 Reader gửi lại `online` (retain) cho `status/gateway` và mọi thiết bị đang online mỗi 20 giây
@@ -127,7 +128,9 @@ sequenceDiagram
     F->>E: read-flash (sao lưu), write-flash, reset
     F->>R: ota/dev/done
     R->>E: mở lại cổng
-    alt có sensor/dev hoặc status/dev = online trong OTA_CONFIRM_S
+    alt cổng có dòng JSON hợp lệ trong OTA_CONFIRM_S
+        E->>R: dòng đầu tiên, dev bất kỳ
+        R->>F: ota/dev/alive {port, dev}
         F->>A: ack/dev {"ota":"done"}
     else im lặng
         F->>R: ota/dev {port, rollback}
@@ -141,15 +144,45 @@ sequenceDiagram
 | Topic | Payload |
 |---|---|
 | `ota/<dev>` (api) | `{"url","sha256","size","offset":"0x10000","chip":"esp32","version"}` |
+| `ota/<dev>` (api, file từ web) | như trên nhưng không có `chip`, `offset`: flasher hỏi chip đang cắm rồi tự chọn |
 | `ota/<dev>` (flasher xin lại cổng) | `{"version","port":"/dev/ttyUSB0","rollback":true}` |
 | `ota/<dev>/released` | `{"port":"/dev/ttyUSB0","hold_s":300}` |
 | `ota/<dev>/done`, `/failed` | `{"version"}`, reader không đọc nội dung |
+| `ota/<dev>/alive` | `{"port":"/dev/ttyUSB0","dev":"<tên trong dòng vừa nhận>"}`; `<dev>` ở topic là tên lúc yêu cầu OTA |
 
 - Flasher chỉ mở cổng từ lúc nhận `released` tới lúc gửi `done` hoặc `failed`, và tự dừng esptool trước hạn `hold_s`.
 - Quá `OTA_HOLD_MAX_S` (300 giây) không có `done`/`failed`: reader tự lấy lại cổng và báo `failed`.
 - Khi rollback, firmware mới có thể chưa gửi dòng nào nên reader tìm cổng theo `port`. Reader từ chối nếu cổng đó đang
   là của thiết bị khác.
 - Trong lúc nhả cổng `status/<dev>` là `offline`, nên api không nhận lệnh cho thiết bị đó.
+
+### Gói file .bin
+
+File từ web đi chung topic `cloud/cmd`, QoS 1, mỗi gói một tin JSON:
+
+```json
+{"upload":"<32 ký tự hex>","dev":"quoc-dht","seq":0,"total":13,"size":812345,"sha256":"<sha256 cả file>","data":"<base64>"}
+```
+
+| Trường | Ý nghĩa |
+|---|---|
+| `upload` | id phiên, web sinh ngẫu nhiên |
+| `seq`, `total` | số thứ tự từ 0, tổng số gói (tối đa 256) |
+| `size`, `sha256` | của cả file, giống nhau ở mọi gói |
+| `data` | một đoạn của file, mặc định 64 KB trước khi mã hóa, thành tin khoảng 87 KB |
+
+1. Web gửi gói 0 rồi chờ api trả `ack/<dev>` `{"ota":"uploading","upload":"<id>"}` trong 10 giây mới gửi tiếp. Mỗi gói chờ
+   broker xác nhận (PUBACK) và cách nhau ít nhất 150 ms.
+2. api ghép các gói, đến lộn thứ tự hay lặp lại đều được, rồi kiểm tra kích thước và sha256.
+3. Đủ và đúng: api publish `ota/<dev>`, `url` trỏ về `GET /firmware/<id>` của chính api, `version` là `upload-<8 ký tự sha256>`.
+   Từ đây tiến trình giống OTA thường.
+4. Lỗi (thiếu gói quá `UPLOAD_TIMEOUT_S`, sai sha256, quá `UPLOAD_MAX_BYTES`, thiết bị đang OTA hoặc đang nhận file khác):
+   `{"ota":"rejected","upload":"<id>","detail":"..."}`. Chưa đụng tới ESP, và không ảnh hưởng lần OTA đang chạy nếu có.
+
+Thiết bị không online ở máy Edge này thì api chỉ ghi log, vì nhiều máy có thể cùng nhận `cloud/cmd`.
+
+[EMQX Serverless](https://docs.emqx.com/en/cloud/latest/create/restriction.html) cho mỗi tin tối đa 1 MB và mỗi client gửi
+tối đa 10 tin/giây, không xin nâng được (xem ngày 2026-12-24).
 
 ### Tiến trình
 

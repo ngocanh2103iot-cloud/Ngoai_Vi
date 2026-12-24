@@ -55,7 +55,10 @@ export function startDemo(onMessage) {
   }
 
   return (payload) => {
-    const { dev, cmd, value, ota } = JSON.parse(payload);
+    const { dev, cmd, value, ota: release, upload, seq, total, sha256 } = JSON.parse(payload);
+    if (upload && seq === 0) send(`ack/${dev}`, { ota: "uploading", upload, detail: "" });
+    if (upload && seq < total - 1) return;
+    const ota = upload ? `upload-${sha256.slice(0, 8)}` : release;
     if (ota) {                                                    // bản "9" để xem trường hợp quay lại bản cũ
       const steps = ["downloading", "verifying", "backup", "flashing", "rebooting", ota === "9" ? "rolled_back" : "done"];
       steps.forEach((step, i) => setTimeout(() => send(`ack/${dev}`, { ota: step, version: ota, detail: "" }), 1000 * (i + 1)));

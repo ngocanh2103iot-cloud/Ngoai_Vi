@@ -77,7 +77,8 @@ Máy chưa cấu hình nhóm `esp`: `REQUIRE_ESP_GROUP=false` chỉ tắt kiểm
 ## Nhả cổng cho flasher (OTA)
 
 Nhận `ota/<dev>` thì ở nhịp quét kế tiếp reader đóng cổng, đợi đóng xong mới báo `ota/<dev>/released`, và không mở lại
-cho tới khi có `ota/<dev>/done` hoặc `ota/<dev>/failed`. Các cổng khác không bị ảnh hưởng. Trình tự đầy đủ:
+cho tới khi có `ota/<dev>/done` hoặc `ota/<dev>/failed`. Mở lại rồi thì dòng hợp lệ đầu tiên của cổng, dù mang tên nào,
+được báo một lần qua `ota/<dev>/alive`. Các cổng khác không bị ảnh hưởng. Trình tự đầy đủ:
 [docs/protocol.md](../docs/protocol.md#ota-cập-nhật-firmware).
 
 ## Chạy thử

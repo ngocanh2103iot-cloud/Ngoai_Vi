@@ -93,6 +93,27 @@ export function otaProgress(data) {
 /** Cùng quy tắc với api. */
 export const validVersion = (text) => /^[0-9][0-9A-Za-z.-]{0,31}$/.test(text);
 
+export const MAX_FIRMWARE = 2 * 1024 * 1024;   // cùng mặc định với UPLOAD_MAX_BYTES của api
+export const CHUNK_SIZE = 64 * 1024;           // base64 thành khoảng 87 KB, EMQX Serverless cho tối đa 1 MB một tin
+
+/** Lý do không nhận file .bin, hoặc null. */
+export function firmwareProblem(bytes) {
+  if (bytes.length > MAX_FIRMWARE) return `File ${bytes.length} byte, tối đa ${MAX_FIRMWARE} byte`;
+  if (bytes[0] !== 0xe9) return "Không phải ảnh firmware ESP (byte đầu phải là 0xE9)";
+  return null;
+}
+
+export const toHex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+/** Chia file thành các payload cho cloud/cmd; tạo từng gói khi cần. */
+export function* uploadChunks({ dev, upload, sha256, bytes }, chunkSize = CHUNK_SIZE) {
+  const total = Math.ceil(bytes.length / chunkSize);
+  for (let seq = 0; seq < total; seq++) {
+    const binary = Array.from(bytes.subarray(seq * chunkSize, (seq + 1) * chunkSize), (b) => String.fromCharCode(b)).join("");
+    yield JSON.stringify({ upload, dev, seq, total, size: bytes.length, sha256, data: btoa(binary) });
+  }
+}
+
 /** Đọc meta/commands. Trả {commands} hoặc {error}. */
 export function parseMeta(text) {
   let data;

@@ -1,7 +1,7 @@
 import * as config from "./config.js";
 import {
-  checkParam, decimals, describeRule, formatAge, formatNumber, isBinary, lostBetween, numericFields, otaProgress, parseMeta,
-  presence, Series, STALE_S, validVersion, WINDOW_S,
+  checkParam, CHUNK_SIZE, decimals, describeRule, firmwareProblem, formatAge, formatNumber, isBinary, lostBetween,
+  MAX_FIRMWARE, numericFields, otaProgress, parseMeta, presence, Series, STALE_S, toHex, uploadChunks, validVersion, WINDOW_S,
 } from "./logic.js";
 
 const { mqtt, uPlot } = window;
@@ -11,6 +11,9 @@ const STORAGE_KEY = "ngoai-vi-dashboard";
 const ACK_TIMEOUT_MS = 5000;
 const OTA_START_MS = 45000;      // api tải manifest (≤ 10 s) + reader nhả cổng, rồi mới có tin đầu tiên
 const OTA_STEP_MS = 330000;      // dài hơn OTA_HOLD_MAX_S mặc định của reader
+const UPLOAD_MS = 120000;        // bằng UPLOAD_TIMEOUT_S mặc định của api
+const UPLOAD_ACCEPT_MS = 10000;  // api phải nhận phiên trong ngần này, rồi mới gửi các gói còn lại
+const UPLOAD_GAP_MS = 150;       // EMQX Serverless cho mỗi client gửi tối đa 10 tin/giây
 const RETRY_MS = 5000;
 const LOG_SIZE = 50;
 const REASONS = {   // mã lý do MQTT 5
@@ -53,7 +56,7 @@ function log(text, bad = false) {
 let client = null;
 let connected = false;
 let connectedAt = 0;
-let publish = null;    // (payload) → gửi vào cloud/cmd
+let publish = null;    // (payload, qos = 0) → gửi vào cloud/cmd; QoS 1 thì Promise xong khi broker đã nhận
 
 function showConnection(state, text, reason = "") {
   $("conn").dataset.state = state;
@@ -144,7 +147,10 @@ function connect({ url, username, password }) {
     reason = "";
   });
   on("message", (topic, payload, packet) => onMessage(topic, payload.toString(), packet.retain));
-  publish = (payload) => c.publish("cloud/cmd", payload, { qos: 0 });   // QoS 0: lệnh không bị gửi lại muộn
+  // QoS 0 cho lệnh: không bị gửi lại muộn. QoS 1 cho gói file
+  publish = (payload, qos = 0) => new Promise((resolve, reject) => {
+    c.publish("cloud/cmd", payload, { qos }, (error) => (error && qos ? reject(error) : resolve()));
+  });
 }
 
 /* ---------- tin nhắn ---------- */
@@ -167,6 +173,7 @@ function onMessage(topic, text, retained) {
   try { data = JSON.parse(text); } catch { return; }
   if (typeof data !== "object" || data === null) return;
   const device = getDevice(name);
+  if (kind === "ack" && data.upload !== undefined) return device.ota.uploadReply(data);
   const progress = kind === "ack" ? otaProgress(data) : null;
   if (progress) return device.ota.show(progress);
   device.seen = { ts: data.ts, port: data.port };
@@ -587,21 +594,39 @@ function createCommand(device, cmd, params) {
 
 /* ---------- cập nhật firmware ---------- */
 
-/** Mục cập nhật firmware của một thiết bị: {node, show, render}. */
+/** Mục cập nhật firmware của một thiết bị: {node, show, uploadReply, render}. */
 function createOta(device) {
   const id = `ota${nextId++}`;
   const input = el("input", { id, type: "text", autocomplete: "off", spellcheck: false, placeholder: "1.1" });
   const button = el("button", { type: "submit", textContent: "Cập nhật", ariaLabel: `Cập nhật firmware ${device.name}` });
-  const result = el("span", { className: "result", role: "status" });
   const form = el("form", { className: "command", noValidate: true },
     el("div", {}, el("label", { htmlFor: id, textContent: "Phiên bản đã phát hành" }), input),
-    el("div", { className: "send" }, button, result));
-  const node = el("details", { className: "ota" }, el("summary", { textContent: "Cập nhật firmware" }), form);
+    el("div", { className: "send" }, button));
+
+  const fileInput = el("input", { id: `${id}-file`, type: "file", accept: ".bin" });
+  const fileInfo = el("p", { id: `${id}-info`, className: "hint", role: "status",
+    textContent: `Chỉ ảnh ứng dụng ESP, tối đa ${MAX_FIRMWARE / 1024 / 1024} MB` });
+  fileInput.setAttribute("aria-describedby", fileInfo.id);
+  const confirm = el("input", { id: `${id}-confirm`, type: "text", autocomplete: "off", autocapitalize: "none", spellcheck: false });
+  const fileButton = el("button", { type: "submit", textContent: "Nạp file", ariaLabel: `Nạp file .bin vào ${device.name}` });
+  const fileForm = el("form", { className: "command", noValidate: true, ariaLabel: `Nạp file .bin vào ${device.name}` },
+    el("h4", { textContent: "Nạp file .bin" }),
+    el("div", {}, el("label", { htmlFor: fileInput.id, textContent: "File firmware" }), fileInput, fileInfo),
+    el("div", {}, el("label", { htmlFor: confirm.id, textContent: `Gõ lại ${device.name} để xác nhận` }), confirm),
+    el("div", { className: "send" }, fileButton));
+
+  const bar = el("progress", { max: 1, hidden: true, ariaLabel: "Tiến trình gửi file" });
+  const result = el("p", { className: "result", role: "status" });
+  const node = el("details", { className: "ota" }, el("summary", { textContent: "Cập nhật firmware" }), form, fileForm, bar, result);
   let timer = null;         // khác null: đang chờ tin tiến trình kế tiếp
+  let firmware = null;      // {name, bytes, sha256} đã kiểm tra
+  let session = null;       // phiên đang gửi file: {id, accept, abort, sent}
 
   function show({ state, text, finished }, timeout = OTA_STEP_MS) {
     clearTimeout(timer);
     timer = finished ? null : setTimeout(() => show({ state: "bad", text: "Không nhận được kết quả", finished: true }), timeout);
+    session = null;         // có tiến trình nạp nghĩa là Edge đã nhận đủ file
+    bar.hidden = true;
     node.open = true;       // tiến trình có thể do nơi khác gửi (curl), vẫn hiện ra
     result.dataset.state = state;
     result.textContent = text;
@@ -624,7 +649,93 @@ function createOta(device) {
     show({ state: "wait", text: `Đã gửi yêu cầu cập nhật lên bản ${version}`, finished: false }, OTA_START_MS);
     publish(JSON.stringify({ dev: device.name, ota: version }));
   });
-  return { node, show, render: (online) => { button.disabled = !online || timer !== null; } };
+
+  async function readFirmware(file) {
+    if (file.size > MAX_FIRMWARE) throw new Error(`File ${file.size} byte, tối đa ${MAX_FIRMWARE} byte`);   // khỏi đọc file lớn
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const problem = firmwareProblem(bytes);
+    if (problem) throw new Error(problem);
+    if (!window.crypto.subtle) throw new Error("Trình duyệt chỉ tính được sha256 trên trang https hoặc localhost");
+    return { name: file.name, bytes, sha256: toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))) };
+  }
+
+  fileInput.addEventListener("change", async () => {
+    const [file] = fileInput.files;
+    firmware = null;
+    confirm.value = "";
+    let text = "", bad = false;
+    if (file) {
+      try {
+        const read = await readFirmware(file);
+        if (fileInput.files[0] !== file) return;      // đã chọn file khác trong lúc đọc
+        firmware = read;
+        text = `${read.name}, ${read.bytes.length} byte, sha256 ${read.sha256}`;
+      } catch (error) {
+        if (fileInput.files[0] !== file) return;
+        [text, bad] = [error.message, true];
+      }
+    }
+    fileInfo.textContent = text;
+    fileInfo.classList.toggle("bad", bad);
+    fileInput.setAttribute("aria-invalid", String(bad));
+    renderState(device);
+  });
+  confirm.addEventListener("input", () => renderState(device));
+
+  fileForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    renderState(device);
+    if (fileButton.disabled) return;
+    const { name, bytes, sha256 } = firmware;
+    const upload = toHex(crypto.getRandomValues(new Uint8Array(16)));
+    const total = Math.ceil(bytes.length / CHUNK_SIZE);
+    show({ state: "wait", text: `Đang gửi ${name}`, finished: false }, UPLOAD_MS);
+    confirm.value = "";
+    const current = session = { id: upload };
+    const accepted = new Promise((resolve) => { current.accept = resolve; });
+    const aborted = new Promise((_, reject) => { current.abort = (reason) => reject(new Error(reason)); });
+    aborted.catch(() => {});      // có thể bị hủy lúc không ai đang chờ
+    bar.value = 0;
+    bar.hidden = false;
+    let sent = 0;
+    try {
+      for (const payload of uploadChunks({ dev: device.name, upload, sha256, bytes })) {
+        const gap = new Promise((resolve) => setTimeout(resolve, UPLOAD_GAP_MS));
+        await Promise.race([publish(payload, 1), aborted]);
+        if (sent === 0) {
+          const late = setTimeout(() => current.abort("Máy Edge không nhận file: api chưa chạy hoặc là bản cũ"), UPLOAD_ACCEPT_MS);
+          await Promise.race([accepted, aborted]).finally(() => clearTimeout(late));
+        }
+        await Promise.race([gap, aborted]);
+        if (session !== current) return;              // đã sang bước nạp hoặc hết giờ
+        sent += 1;
+        bar.value = sent / total;
+        result.textContent = `Đang gửi ${name}: ${sent}/${total} gói`;
+      }
+      show({ state: "wait", text: `Đã gửi xong ${name}, chờ máy Edge nạp`, finished: false }, OTA_START_MS);
+      current.sent = true;
+      session = current;      // api vẫn có thể từ chối sau khi ghép (sai sha256)
+      await aborted;
+    } catch (error) {
+      if (session === current) show({ state: "bad", text: `Không gửi được file: ${error.message}`, finished: true });
+    }
+  });
+
+  /** Tin của api về phiên upload; của phiên khác (trình duyệt khác) thì bỏ qua. */
+  function uploadReply({ ota, upload, detail }) {
+    if (session?.id !== upload) return;
+    if (ota === "uploading") session.accept();
+    if (ota === "rejected") session.abort(detail);
+  }
+
+  function render(online) {
+    const busy = !online || timer !== null;
+    button.disabled = busy;
+    fileButton.disabled = busy || firmware === null || confirm.value !== device.name;
+    fileInput.disabled = confirm.disabled = timer !== null;
+    if (session && !session.sent && !connected) session.abort("mất kết nối broker");
+  }
+  return { node, show, uploadReply, render };
 }
 
 /* ---------- khởi động ---------- */

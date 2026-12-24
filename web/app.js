@@ -233,7 +233,6 @@ function onMeta(text) {
     notice.textContent = `Danh sách lệnh trên Edge bị lỗi, chưa điều khiển được thiết bị: ${meta.error}`;
     log(`meta/commands lỗi: ${meta.error}`, true);
   }
-  for (const name of Object.keys(commands ?? {})) getDevice(name);
   for (const device of devices.values()) renderControls(device);
 }
 

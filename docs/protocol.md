@@ -67,7 +67,7 @@ Danh sách lệnh: [`api/commands.yaml`](../api/commands.yaml).
 | `status/<dev>` | reader → | có | `online` / `offline` |
 | `status/gateway` | reader → | có | trạng thái của reader, kèm Last Will |
 | `cmd/<dev>` | api → reader | không | lệnh xuống ESP |
-| `cloud/cmd` | Cloud → api | không | lệnh kèm `dev`, chưa kiểm tra; có trường `ota` thì là [yêu cầu OTA](#ota-cập-nhật-firmware), có `upload` thì là [gói file](#gói-file-bin) |
+| `cloud/cmd` | Cloud → api | không | lệnh kèm `dev`, chưa kiểm tra; có trường `upload` thì là [gói file](#gói-file-bin) firmware |
 | `ota/<dev>` | api, flasher → reader, flasher | không | yêu cầu OTA hoặc rollback |
 | `ota/<dev>/released` | reader → flasher | không | reader đã đóng cổng |
 | `ota/<dev>/done`, `ota/<dev>/failed` | flasher → reader | không | flasher đã đóng cổng, reader mở lại |
@@ -106,13 +106,7 @@ api đọc file một lần khi khởi động và publish mỗi khi kết nối
 
 Hướng dẫn sử dụng: [ota.md](ota.md). Các topic `ota/...` chỉ dùng trong broker nội bộ, không đưa lên bridge.
 
-Yêu cầu từ Cloud đi chung topic `cloud/cmd`, phân biệt bằng trường `ota` (phiên bản), chỉ có đúng hai trường:
-
-```json
-{"dev":"quoc-dht","ota":"1.1"}
-```
-
-Dùng chung topic nên không phải sửa bridge hay quyền của tài khoản dashboard.
+File đến từ web qua `cloud/cmd` ([gói file](#gói-file-bin)) hoặc từ LAN qua `POST /ota`; sau đó đi chung một đường.
 
 ```mermaid
 sequenceDiagram
@@ -120,11 +114,12 @@ sequenceDiagram
     participant R as reader
     participant F as flasher
     participant E as ESP
-    A->>A: kiểm tra manifest, online, không OTA trùng
+    A->>A: nhận đủ file, kiểm tra online, không OTA trùng
     A->>R: ota/dev (flasher cũng nhận)
     R->>R: đóng cổng, không mở lại
     R->>F: ota/dev/released {port, hold_s}
-    F->>F: tải .bin, kiểm tra size và sha256
+    F->>F: tải .bin từ api, kiểm tra size, sha256, header
+    F->>E: chip-id, so với header, chọn offset
     F->>E: read-flash (sao lưu), write-flash, reset
     F->>R: ota/dev/done
     R->>E: mở lại cổng
@@ -143,8 +138,7 @@ sequenceDiagram
 
 | Topic | Payload |
 |---|---|
-| `ota/<dev>` (api) | `{"url","sha256","size","offset":"0x10000","chip":"esp32","version"}` |
-| `ota/<dev>` (api, file từ web) | như trên nhưng không có `chip`, `offset`: flasher hỏi chip đang cắm rồi tự chọn |
+| `ota/<dev>` (api) | `{"url","sha256","size","version"}`; `url` trỏ về `GET /firmware/<id>` của api |
 | `ota/<dev>` (flasher xin lại cổng) | `{"version","port":"/dev/ttyUSB0","rollback":true}` |
 | `ota/<dev>/released` | `{"port":"/dev/ttyUSB0","hold_s":300}` |
 | `ota/<dev>/done`, `/failed` | `{"version"}`, reader không đọc nội dung |
@@ -174,8 +168,7 @@ File từ web đi chung topic `cloud/cmd`, QoS 1, mỗi gói một tin JSON:
 1. Web gửi gói 0 rồi chờ api trả `ack/<dev>` `{"ota":"uploading","upload":"<id>"}` trong 10 giây mới gửi tiếp. Mỗi gói chờ
    broker xác nhận (PUBACK) và cách nhau ít nhất 150 ms.
 2. api ghép các gói, đến lộn thứ tự hay lặp lại đều được, rồi kiểm tra kích thước và sha256.
-3. Đủ và đúng: api publish `ota/<dev>`, `url` trỏ về `GET /firmware/<id>` của chính api, `version` là `upload-<8 ký tự sha256>`.
-   Từ đây tiến trình giống OTA thường.
+3. Đủ và đúng: api publish `ota/<dev>`, `version` là `upload-<8 ký tự sha256>`.
 4. Lỗi (thiếu gói quá `UPLOAD_TIMEOUT_S`, sai sha256, quá `UPLOAD_MAX_BYTES`, thiết bị đang OTA hoặc đang nhận file khác):
    `{"ota":"rejected","upload":"<id>","detail":"..."}`. Chưa đụng tới ESP, và không ảnh hưởng lần OTA đang chạy nếu có.
 
@@ -186,8 +179,10 @@ tối đa 10 tin/giây, không xin nâng được (xem ngày 2026-12-24).
 
 ### Tiến trình
 
-`ack/<dev>`: `{"ota":"<trạng thái>","version":"1.1","detail":"..."}`. Khác ack của lệnh ở chỗ không có trường `ack`.
+`ack/<dev>`: `{"ota":"<trạng thái>","version":"upload-1a2b3c4d","detail":"..."}`. Khác ack của lệnh ở chỗ không có trường `ack`.
 
 `downloading` → `verifying` → `backup` → `flashing` → `rebooting` → `done`. Hai kết thúc khác: `rolled_back` (đã nạp lại
-bản cũ) và `failed` (`detail` ghi lý do). Yêu cầu từ Cloud bị api từ chối cũng báo `failed`, trừ khi thiết bị đang OTA
-hoặc yêu cầu sai định dạng thì chỉ ghi log.
+bản cũ) và `failed` (`detail` ghi lý do).
+
+`rejected`: api không nhận yêu cầu, chưa đụng tới ESP. Lệnh kiểu cũ `{"dev","ota":"<phiên bản>"}` trong `cloud/cmd` không còn
+được hỗ trợ và luôn nhận `{"ota":"rejected","detail":"..."}`, không có `upload`.

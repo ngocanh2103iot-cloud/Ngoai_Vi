@@ -7,15 +7,14 @@ import re
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
+import uuid
 from collections import deque
 from datetime import datetime
 from pathlib import Path
 
 import paho.mqtt.client as mqtt
 import yaml
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -92,47 +91,10 @@ class Command(BaseModel):
         return self
 
 
-def load_ota(path):
-    """Đọc ota.yaml thành (gốc URL release, {dev: project}). File hỏng → không OTA được thiết bị nào."""
-    try:
-        conf = yaml.safe_load(path.read_text(encoding="utf-8"))
-        return conf["base_url"].rstrip("/"), {str(d): str(p) for d, p in conf["projects"].items()}
-    except Exception as e:
-        log(f"LỖI {path.name}: {type(e).__name__}: {e} → từ chối mọi OTA")
-        return "", {}
-
-
-OTA_BASE_URL, OTA_PROJECTS = load_ota(Path(__file__).with_name("ota.yaml"))
 OTA_BUSY_MAX_S = 900   # dài hơn cả lần nạp + xác nhận + rollback; chỉ dùng khi mất tin kết thúc
 OTA_FINAL = {"done", "rolled_back", "failed"}
-MAX_FIRMWARE = 16 * 1024 * 1024
 ota_busy = {}  # dev → time.monotonic() lúc nhận yêu cầu
 ota_lock = threading.Lock()
-
-
-class Ota(BaseModel):
-    model_config = ConfigDict(extra="forbid")   # không có chỗ nào để đưa URL vào
-    dev: str = Field(pattern=r"^[a-z0-9-]{1,32}$")
-    version: str = Field(pattern=r"^[0-9][0-9A-Za-z.-]{0,31}$")
-
-
-class Manifest(BaseModel):
-    dev: str
-    version: str
-    chip: str = Field(pattern=r"^esp[0-9a-z]{2,12}$")
-    offset: str = Field(pattern=r"^0x[0-9a-fA-F]{1,8}$")
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    size: int = Field(gt=0, le=MAX_FIRMWARE)
-    file: str = Field(pattern=r"^[\w-][\w.-]*\.bin$")   # chỉ tên file: không có "/" nên không ra khỏi release
-
-    @model_validator(mode="after")
-    def check_offset(self):
-        # ESP8266: một file duy nhất ở 0x0. Chip khác: vùng ứng dụng, căn 64 KB, sau bootloader và bảng phân vùng
-        offset = int(self.offset, 16)
-        ok = offset == 0 if self.chip == "esp8266" else offset >= 0x10000 and offset % 0x10000 == 0
-        if not ok:
-            raise ValueError(f"offset {self.offset} không phải vùng ứng dụng của {self.chip}")
-        return self
 
 
 class OtaError(Exception):
@@ -141,32 +103,8 @@ class OtaError(Exception):
         self.code = code
 
 
-def fetch(url):
-    with urllib.request.urlopen(url, timeout=10) as r:
-        return r.read(65536)
-
-
-def ota_job(o: Ota):
-    """Tải và kiểm tra manifest của release, trả payload cho ota/<dev>."""
-    release = f"{OTA_BASE_URL}/fw-{OTA_PROJECTS[o.dev]}-v{o.version}"
-    try:
-        m = Manifest.model_validate_json(fetch(f"{release}/manifest.json"))
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise OtaError(404, f"không có bản phát hành {o.version} cho {o.dev}") from None
-        raise OtaError(502, f"GitHub trả lỗi {e.code}") from None
-    except OSError as e:
-        raise OtaError(502, f"không tải được manifest: {e}") from None
-    except ValidationError as e:
-        reasons = "; ".join(f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors())
-        raise OtaError(422, f"manifest không hợp lệ: {reasons}") from None
-    if (m.dev, m.version) != (o.dev, o.version):
-        raise OtaError(422, f"manifest dành cho {m.dev} bản {m.version}, không phải {o.dev} bản {o.version}")
-    return {"url": f"{release}/{m.file}", **m.model_dump(include={"sha256", "size", "offset", "chip", "version"})}
-
-
 def reserve(dev):
-    """Giữ chỗ cho một lần OTA, trước khi tải manifest hoặc nhận file: hai yêu cầu cùng lúc chỉ một cái qua."""
+    """Giữ chỗ cho một lần OTA, trước khi nhận file: hai yêu cầu cùng lúc chỉ một cái qua."""
     with ota_lock:
         if time.monotonic() - ota_busy.get(dev, float("-inf")) < OTA_BUSY_MAX_S:
             raise OtaError(409, f"{dev} đang OTA hoặc đang nhận một file khác")
@@ -183,37 +121,18 @@ def publish_job(dev, job):
         raise OtaError(503, "api chưa nối được broker")
 
 
-def start_ota(o: Ota, source: str):
-    """Kiểm tra rồi publish ota/<dev>. Không được thì báo OtaError."""
-    if o.dev not in OTA_PROJECTS:
-        raise OtaError(422, f"ota.yaml không khai thiết bị {o.dev}")
-    reserve(o.dev)
+def launch(dev, ident, folder, size, sha256):
+    """Giao firmware.bin trong folder cho reader và flasher. Không được thì người gọi dọn folder."""
+    firmwares[dev] = ident, folder
+    ota_busy[dev] = time.monotonic()
+    job = {"url": f"{API_URL}/firmware/{ident}", "sha256": sha256, "size": size, "version": f"upload-{sha256[:8]}"}
     try:
-        job = ota_job(o)
-        publish_job(o.dev, job)
-    except BaseException:
-        ota_busy.pop(o.dev, None)
+        publish_job(dev, job)
+    except OtaError:
+        firmwares.pop(dev, None)
         raise
-    log(f"[{source}] → ota/{o.dev}: {job['url']}")
+    log(f"→ ota/{dev}: file {sha256[:8]}, {size} byte")
     return job
-
-
-def cloud_ota(payload):
-    """{"dev":"...","ota":"<version>"} từ cloud/cmd; chạy trong thread riêng vì phải tải manifest."""
-    try:
-        if payload.keys() != {"dev", "ota"}:
-            raise ValueError("chỉ nhận đúng hai trường dev và ota")
-        o = Ota(dev=payload["dev"], version=payload["ota"])
-    except ValueError as e:   # ValidationError là ValueError
-        log(f"[cloud] TỪ CHỐI OTA {payload!r}: {e}")
-        return
-    try:
-        start_ota(o, "cloud")
-    except OtaError as e:
-        log(f"[cloud] TỪ CHỐI OTA {o.dev} {o.version}: {e}")
-        if o.dev not in ota_busy:   # đang có OTA khác thì "failed" sẽ bị hiểu là của lần đang chạy
-            mqttc.publish(f"ack/{o.dev}", json.dumps(
-                {"ota": "failed", "version": o.version, "detail": str(e)}, ensure_ascii=False))
 
 
 class Chunk(BaseModel):
@@ -236,7 +155,6 @@ class Upload:
         self.meta = c.total, c.size, c.sha256
         self.sizes = {}    # số thứ tự gói → số byte đã nhận
         self.dir = tempfile.TemporaryDirectory(prefix="upload-")
-        self.file = Path(self.dir.name) / "firmware.bin"
         self.timer = threading.Timer(UPLOAD_TIMEOUT_S, expire_upload, (self,))
         self.timer.daemon = True
 
@@ -254,7 +172,7 @@ class Upload:
     def join(self):
         total, size, sha256 = self.meta
         digest = hashlib.sha256()
-        with open(self.file, "wb") as out:
+        with open(Path(self.dir.name) / "firmware.bin", "wb") as out:
             for seq in range(total):
                 part = Path(self.dir.name) / str(seq)
                 data = part.read_bytes()
@@ -268,7 +186,7 @@ class Upload:
 
 
 uploads = {}                  # dev → Upload đang nhận
-firmwares = {}                # dev → Upload đã ghép xong, chờ flasher tải và nạp
+firmwares = {}                # dev → (id, thư mục chứa firmware.bin), chờ flasher tải và nạp
 ended = deque(maxlen=100)     # id các phiên đã kết thúc: bỏ qua gói đến muộn hoặc gửi lặp
 upload_lock = threading.RLock()
 
@@ -336,18 +254,23 @@ def cloud_upload(payload):
             if not up.add(c):
                 return
             up.join()
-            firmwares[up.dev] = up
-            ota_busy[up.dev] = time.monotonic()
-            publish_job(up.dev, {"url": f"{API_URL}/firmware/{up.id}", "sha256": c.sha256, "size": c.size,
-                                 "version": f"upload-{c.sha256[:8]}"})   # flasher tự hỏi chip rồi chọn offset
+            launch(up.dev, up.id, up.dir, c.size, c.sha256)   # flasher tự hỏi chip rồi chọn offset
         except (ValueError, OSError, OtaError) as e:
-            firmwares.pop(up.dev, None)
             abort_upload(up, str(e))
             return
         up.timer.cancel()
         del uploads[up.dev]
         ended.append(up.id)
-    log(f"[cloud] → ota/{c.dev}: file {c.sha256[:8]} từ web")
+
+
+def reject_version(payload):
+    """{"dev":"...","ota":"<phiên bản>"} là lệnh OTA kiểu cũ, không còn hỗ trợ."""
+    dev = payload.get("dev")
+    log(f"[cloud] TỪ CHỐI OTA theo phiên bản cho {dev!r:.40}")
+    if isinstance(dev, str) and re.fullmatch(r"[a-z0-9-]{1,32}", dev):
+        # "rejected" như file bị từ chối: không mở khóa lần nạp đang chạy
+        mqttc.publish(f"ack/{dev}", json.dumps(
+            {"ota": "rejected", "detail": "không còn hỗ trợ OTA theo phiên bản, hãy gửi file .bin"}, ensure_ascii=False))
 
 
 status = {}  # dev → "online"/"offline", lấy từ status/+
@@ -393,14 +316,14 @@ def on_message(client, userdata, msg):
         if isinstance(data, dict) and "ack" not in data and data.get("ota") in OTA_FINAL:
             dev = msg.topic.removeprefix("ack/")
             ota_busy.pop(dev, None)
-            if up := firmwares.pop(dev, None):
-                up.dir.cleanup()
+            if dev in firmwares:
+                firmwares.pop(dev)[1].cleanup()
         return
     if isinstance(data, dict) and "upload" in data:
         cloud_upload(data)
         return
     if isinstance(data, dict) and "ota" in data:
-        threading.Thread(target=cloud_ota, args=(data,), daemon=True).start()
+        reject_version(data)
         return
     try:
         c = Command.model_validate_json(msg.payload)   # cùng bộ kiểm tra với HTTP
@@ -441,18 +364,31 @@ def send_cmd(c: Command):
     return {"sent": payload, "ok": ok}
 
 
-@app.get("/firmware/{upload}")
-def firmware(upload: str):
-    """File từ web đã ghép xong, cho flasher tải."""
-    for up in list(firmwares.values()):
-        if up.id == upload:
-            return FileResponse(up.file)
+@app.get("/firmware/{ident}")
+def firmware(ident: str):
+    """File đang chờ nạp, cho flasher tải."""
+    for known, folder in list(firmwares.values()):
+        if known == ident:
+            return FileResponse(Path(folder.name) / "firmware.bin")
     raise HTTPException(404, "không có file này")
 
 
 @app.post("/ota", status_code=202)
-def send_ota(o: Ota):
+def send_ota(file: UploadFile, dev: str = Form(pattern=r"^[a-z0-9-]{1,32}$")):
+    data = file.file.read(UPLOAD_MAX_BYTES + 1)
+    if len(data) > UPLOAD_MAX_BYTES:
+        raise HTTPException(413, f"file quá {UPLOAD_MAX_BYTES} byte")
+    if data[:1] != b"\xe9":
+        raise HTTPException(422, "file không phải ảnh firmware ESP (byte đầu phải là 0xE9)")
     try:
-        return {"dev": o.dev, **start_ota(o, "http")}
+        reserve(dev)
+        folder = tempfile.TemporaryDirectory(prefix="upload-")
+        try:
+            (Path(folder.name) / "firmware.bin").write_bytes(data)
+            return {"dev": dev, **launch(dev, uuid.uuid4().hex, folder, len(data), hashlib.sha256(data).hexdigest())}
+        except BaseException:
+            ota_busy.pop(dev, None)
+            folder.cleanup()
+            raise
     except OtaError as e:
         raise HTTPException(e.code, str(e))

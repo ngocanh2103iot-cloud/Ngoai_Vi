@@ -21,8 +21,7 @@ Giống hệt reader: `group_add` nhóm `esp`, cgroup 188 và 166, mount `/dev`,
 ## Quyết định thiết kế
 
 - Chỉ dùng `read-flash` và `write-flash` trên đúng vùng sẽ ghi, không `erase-flash`. `write-flash` tự so lại hash.
-- `--chip` lấy từ manifest: cắm nhầm loại chip thì esptool dừng ở bước sao lưu, chưa ghi gì. File từ web không có
-  manifest nên hỏi chip bằng `chip-id` trước.
+- Hỏi chip đang cắm bằng `chip-id` trước, rồi chọn offset theo chip và dùng `--chip` đó cho các lệnh sau.
 - Luôn đọc header của file trước khi ghi: byte đầu `0xE9` và mã chip phải khớp. ESP8266 không có mã chip, nhận ra qua địa
   chỉ nạp của đoạn đầu tiên.
 - Xác nhận theo cổng, không theo tên: firmware mới có thể dùng `dev` khác. Reader báo `ota/<dev>/alive` vì chỉ reader thấy

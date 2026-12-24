@@ -1,7 +1,7 @@
 import * as config from "./config.js";
 import {
   checkParam, CHUNK_SIZE, decimals, describeRule, firmwareProblem, formatAge, formatNumber, isBinary, lostBetween,
-  MAX_FIRMWARE, numericFields, otaProgress, parseMeta, presence, Series, STALE_S, toHex, uploadChunks, validVersion, WINDOW_S,
+  MAX_FIRMWARE, numericFields, otaProgress, parseMeta, presence, Series, STALE_S, toHex, uploadChunks, WINDOW_S,
 } from "./logic.js";
 
 const { mqtt, uPlot } = window;
@@ -9,7 +9,7 @@ const DEMO = new URLSearchParams(location.search).get("demo") === "1";
 const TOPICS = ["sensor/#", "status/#", "ack/#", "meta/commands"];
 const STORAGE_KEY = "ngoai-vi-dashboard";
 const ACK_TIMEOUT_MS = 5000;
-const OTA_START_MS = 45000;      // api tải manifest (≤ 10 s) + reader nhả cổng, rồi mới có tin đầu tiên
+const OTA_START_MS = 45000;      // api kiểm tra file + reader nhả cổng, rồi mới có tin đầu tiên
 const OTA_STEP_MS = 330000;      // dài hơn OTA_HOLD_MAX_S mặc định của reader
 const UPLOAD_MS = 120000;        // bằng UPLOAD_TIMEOUT_S mặc định của api
 const UPLOAD_ACCEPT_MS = 10000;  // api phải nhận phiên trong ngần này, rồi mới gửi các gói còn lại
@@ -173,7 +173,7 @@ function onMessage(topic, text, retained) {
   try { data = JSON.parse(text); } catch { return; }
   if (typeof data !== "object" || data === null) return;
   const device = getDevice(name);
-  if (kind === "ack" && data.upload !== undefined) return device.ota.uploadReply(data);
+  if (kind === "ack" && (data.upload !== undefined || data.ota === "rejected")) return device.ota.uploadReply(data);
   const progress = kind === "ack" ? otaProgress(data) : null;
   if (progress) return device.ota.show(progress);
   device.seen = { ts: data.ts, port: data.port };
@@ -597,12 +597,6 @@ function createCommand(device, cmd, params) {
 /** Mục cập nhật firmware của một thiết bị: {node, show, uploadReply, render}. */
 function createOta(device) {
   const id = `ota${nextId++}`;
-  const input = el("input", { id, type: "text", autocomplete: "off", spellcheck: false, placeholder: "1.1" });
-  const button = el("button", { type: "submit", textContent: "Cập nhật", ariaLabel: `Cập nhật firmware ${device.name}` });
-  const form = el("form", { className: "command", noValidate: true },
-    el("div", {}, el("label", { htmlFor: id, textContent: "Phiên bản đã phát hành" }), input),
-    el("div", { className: "send" }, button));
-
   const fileInput = el("input", { id: `${id}-file`, type: "file", accept: ".bin" });
   const fileInfo = el("p", { id: `${id}-info`, className: "hint", role: "status",
     textContent: `Chỉ ảnh ứng dụng ESP, tối đa ${MAX_FIRMWARE / 1024 / 1024} MB` });
@@ -617,7 +611,7 @@ function createOta(device) {
 
   const bar = el("progress", { max: 1, hidden: true, ariaLabel: "Tiến trình gửi file" });
   const result = el("p", { className: "result", role: "status" });
-  const node = el("details", { className: "ota" }, el("summary", { textContent: "Cập nhật firmware" }), form, fileForm, bar, result);
+  const node = el("details", { className: "ota" }, el("summary", { textContent: "Cập nhật firmware" }), fileForm, bar, result);
   let timer = null;         // khác null: đang chờ tin tiến trình kế tiếp
   let firmware = null;      // {name, bytes, sha256} đã kiểm tra
   let session = null;       // phiên đang gửi file: {id, accept, abort, sent}
@@ -633,22 +627,6 @@ function createOta(device) {
     log(`${device.name}, OTA: ${text}`, state === "bad");
     renderState(device);
   }
-
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    renderState(device);
-    if (button.disabled) return;
-    const version = input.value.trim();
-    input.setAttribute("aria-invalid", String(!validVersion(version)));
-    if (!validVersion(version)) {
-      result.dataset.state = "bad";
-      result.textContent = "Phiên bản không hợp lệ, ví dụ 1.1";
-      input.focus();
-      return;
-    }
-    show({ state: "wait", text: `Đã gửi yêu cầu cập nhật lên bản ${version}`, finished: false }, OTA_START_MS);
-    publish(JSON.stringify({ dev: device.name, ota: version }));
-  });
 
   async function readFirmware(file) {
     if (file.size > MAX_FIRMWARE) throw new Error(`File ${file.size} byte, tối đa ${MAX_FIRMWARE} byte`);   // khỏi đọc file lớn
@@ -723,6 +701,7 @@ function createOta(device) {
 
   /** Tin của api về phiên upload; của phiên khác (trình duyệt khác) thì bỏ qua. */
   function uploadReply({ ota, upload, detail }) {
+    if (upload === undefined) return log(`${device.name}, OTA bị từ chối: ${detail}`, true);   // lệnh OTA kiểu cũ
     if (session?.id !== upload) return;
     if (ota === "uploading") session.accept();
     if (ota === "rejected") session.abort(detail);
@@ -730,7 +709,6 @@ function createOta(device) {
 
   function render(online) {
     const busy = !online || timer !== null;
-    button.disabled = busy;
     fileButton.disabled = busy || firmware === null || confirm.value !== device.name;
     fileInput.disabled = confirm.disabled = timer !== null;
     if (session && !session.sent && !connected) session.abort("mất kết nối broker");

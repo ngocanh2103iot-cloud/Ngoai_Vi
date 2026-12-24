@@ -146,142 +146,19 @@ def test_bad_commands_yaml_starts_and_rejects_all(tmp_path, capsys, text):
 # ---------- OTA ----------
 
 DEV = "quoc-dht"
-MANIFEST = {"dev": DEV, "version": "1.1", "chip": "esp32", "offset": "0x10000",
-            "sha256": "ab" * 32, "size": 300000, "file": "fw-dht-v1.1.bin"}
-RELEASE = "https://github.com/ngocanh2103iot-cloud/Ngoai_Vi/releases/download/fw-dht-v1.1"
-
-
-@pytest.fixture
-def ota(sent, monkeypatch):
-    """Thiết bị online và release hợp lệ; ns.manifest đổi được, ns.fetched ghi các URL đã tải."""
-    ns = SimpleNamespace(manifest=dict(MANIFEST), fetched=[], sent=sent)
-
-    def fetch(url):
-        ns.fetched.append(url)
-        if isinstance(ns.manifest, Exception):
-            raise ns.manifest
-        return json.dumps(ns.manifest).encode()
-    monkeypatch.setattr(api, "fetch", fetch)
-    monkeypatch.setattr(api, "ota_busy", {})
-    api.status[DEV] = "online"
-    return ns
-
-
-def post_ota(**body):
-    return http.post("/ota", json={"dev": DEV, "version": "1.1", **body})
-
-
-def test_ota_publishes_job(ota):
-    assert post_ota().status_code == 202
-    assert ota.fetched == [f"{RELEASE}/manifest.json"]
-    [(topic, payload)] = ota.sent
-    assert topic == f"ota/{DEV}"
-    assert json.loads(payload) == {"url": f"{RELEASE}/fw-dht-v1.1.bin", "version": "1.1", "chip": "esp32",
-                                   "offset": "0x10000", "sha256": "ab" * 32, "size": 300000}
-
-
-@pytest.mark.parametrize("body", [
-    {"url": "https://evil.example/x.bin"},          # không nhận URL
-    {"version": "../../evil"}, {"version": "1.1/../../x"}, {"version": "https://evil.example"}, {"version": ""},
-    {"dev": "../x"}, {"dev": "esp-lcd"},            # esp-lcd không có trong ota.yaml
-])
-def test_ota_bad_request(ota, body):
-    assert post_ota(**body).status_code == 422
-    assert ota.fetched == ota.sent == []
-
-
-@pytest.mark.parametrize("change", [
-    {"dev": "esp-lcd"}, {"version": "1.0"},
-    {"file": "https://evil.example/x.bin"}, {"file": "../fw-x-v1/x.bin"}, {"file": "..\\x.bin"}, {"file": "x.bin?a"},
-    {"offset": "0x0"}, {"offset": "0x1000"}, {"offset": "0x8000"}, {"offset": "0x10010"},   # bootloader, bảng phân vùng
-    {"chip": "esp8266"},                                                                    # phải ở 0x0
-    {"chip": "--port"}, {"sha256": "x"}, {"size": 0}, {"size": 10**9},
-])
-def test_ota_bad_manifest(ota, change):
-    ota.manifest.update(change)
-    assert post_ota().status_code == 422
-    assert ota.sent == []
-    ota.manifest = dict(MANIFEST)
-    assert post_ota().status_code == 202            # lần lỗi không giữ chỗ
-
-
-def test_ota_esp8266_offset(ota):
-    ota.manifest.update(chip="esp8266", offset="0x0")
-    assert post_ota().status_code == 202
-
-
-@pytest.mark.parametrize("error,code", [
-    (api.urllib.error.HTTPError("", 404, "", {}, None), 404),
-    (api.urllib.error.HTTPError("", 500, "", {}, None), 502),
-    (TimeoutError("chậm"), 502),
-])
-def test_ota_download_error(ota, error, code):
-    ota.manifest = error
-    assert post_ota().status_code == code
-    assert ota.sent == [] and api.ota_busy == {}
-
-
-def test_ota_offline_and_busy(ota):
-    api.status[DEV] = "offline"
-    assert post_ota().status_code == 409
-    api.status[DEV] = "online"
-    assert post_ota().status_code == 202
-    assert post_ota().status_code == 409            # đang OTA
-
-    def ack(**data):
-        api.on_message(None, None, SimpleNamespace(topic=f"ack/{DEV}", payload=json.dumps(data).encode()))
-    ack(ota="flashing")
-    ack(ack="led", ota="done")                      # ack của ESP không kết thúc được OTA
-    assert post_ota().status_code == 409
-    ack(ota="rolled_back")
-    assert post_ota().status_code == 202
-    assert len(ota.sent) == 2
-
-
-def test_ota_broker_down(ota, monkeypatch):
-    monkeypatch.setattr(api.mqttc, "publish", lambda topic, payload: SimpleNamespace(rc=4))
-    assert post_ota().status_code == 503
-    assert api.ota_busy == {}
-
-
-def test_ota_from_cloud(ota, monkeypatch):
-    monkeypatch.setattr(api.threading, "Thread", lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))
-
-    def cloud(**data):
-        api.on_message(None, None, SimpleNamespace(topic="cloud/cmd", payload=json.dumps(data).encode()))
-    cloud(dev=DEV, ota="1.1", url="https://evil.example/x.bin")
-    cloud(dev=DEV, ota=1.1)
-    cloud(ota="1.1")
-    assert ota.sent == []
-    cloud(dev=DEV, ota="1.1")
-    assert [t for t, _ in ota.sent] == [f"ota/{DEV}"]
-    cloud(dev=DEV, ota="1.1")                       # đang OTA: không báo failed đè lên lần đang chạy
-    assert len(ota.sent) == 1
-    api.ota_busy.clear()
-    api.status[DEV] = "offline"
-    cloud(dev=DEV, ota="1.1")
-    topic, payload = ota.sent[-1]
-    assert topic == f"ack/{DEV}"
-    assert json.loads(payload) == {"ota": "failed", "version": "1.1", "detail": f"{DEV} đang offline"}
-
-
-def test_bad_ota_yaml(tmp_path, capsys):
-    path = tmp_path / "ota.yaml"
-    for text in ("", "projects: {a: b}", "base_url: ["):
-        path.write_text(text)
-        assert api.load_ota(path) == ("", {})
-        assert "từ chối mọi OTA" in capsys.readouterr().out
-
-
-# ---------- file .bin từ web ----------
-
 FILE = b"\xe9" + bytes(range(256)) * 10       # 2561 byte
 
 
+def post_ota(content=FILE, **data):
+    return http.post("/ota", data={"dev": DEV, **data}, files={"file": ("firmware.bin", content)})
+
+
 @pytest.fixture
-def up(ota, monkeypatch):
+def up(sent, monkeypatch):
     for name in ("uploads", "firmwares"):
         monkeypatch.setattr(api, name, {})
+    monkeypatch.setattr(api, "ota_busy", {})
+    api.status[DEV] = "online"
     monkeypatch.setattr(api, "ended", api.deque(maxlen=100))
     timers = []
 
@@ -299,12 +176,12 @@ def up(ota, monkeypatch):
     def cloud(*packets):
         for c in packets:
             api.on_message(None, None, SimpleNamespace(topic="cloud/cmd", payload=json.dumps(c).encode()))
-    acks = lambda: [(d["ota"], d["upload"][0]) for t, p in ota.sent if t == f"ack/{DEV}" for d in [json.loads(p)]]
-    detail = lambda: json.loads(ota.sent[-1][1])["detail"]
-    jobs = lambda: [json.loads(p) for t, p in ota.sent if t == f"ota/{DEV}"]
-    yield SimpleNamespace(chunks=chunks, cloud=cloud, acks=acks, detail=detail, jobs=jobs, timers=timers, sent=ota.sent)
-    for u in [*api.uploads.values(), *api.firmwares.values()]:
-        u.dir.cleanup()
+    acks = lambda: [(d["ota"], d["upload"][0]) for t, p in sent if t == f"ack/{DEV}" for d in [json.loads(p)]]
+    detail = lambda: json.loads(sent[-1][1])["detail"]
+    jobs = lambda: [json.loads(p) for t, p in sent if t == f"ota/{DEV}"]
+    yield SimpleNamespace(chunks=chunks, cloud=cloud, acks=acks, detail=detail, jobs=jobs, timers=timers, sent=sent)
+    for folder in [u.dir for u in api.uploads.values()] + [f for _, f in api.firmwares.values()]:
+        folder.cleanup()
 
 
 @pytest.mark.parametrize("order", [[0, 1, 2], [2, 0, 1], [0, 0, 1, 1, 2, 2]])     # đúng, lộn thứ tự, lặp (QoS 1)
@@ -319,8 +196,11 @@ def test_upload_joins_and_starts_ota(up, order):
     assert up.acks() == [("uploading", "a")] and api.uploads == {}
     assert http.get("/firmware/" + "a" * 32).content == FILE
     assert http.get("/firmware/" + "b" * 32).status_code == 404
-    assert post_ota().status_code == 409            # OTA từ Release phải chờ
-    folder = Path(api.firmwares[DEV].dir.name)
+    assert post_ota().status_code == 409            # thiết bị đang bận
+    folder = Path(api.firmwares[DEV][1].name)
+    for ack in (b'{"ota":"flashing"}', b'{"ack":"led","ota":"done"}'):     # ack của ESP không kết thúc được OTA
+        api.on_message(None, None, SimpleNamespace(topic=f"ack/{DEV}", payload=ack))
+    assert folder.exists() and DEV in api.ota_busy
     api.on_message(None, None, SimpleNamespace(topic=f"ack/{DEV}", payload=b'{"ota":"done"}'))
     assert not folder.exists() and api.firmwares == {} and api.ota_busy == {}
 
@@ -390,3 +270,43 @@ def test_upload_broker_down(up, monkeypatch):
     monkeypatch.setattr(api.mqttc, "publish", lambda topic, payload: SimpleNamespace(rc=4))
     up.cloud(*up.chunks())
     assert api.firmwares == {} and api.uploads == {} and api.ota_busy == {}
+
+
+def test_http_ota(up):
+    r = post_ota()
+    sha = hashlib.sha256(FILE).hexdigest()
+    [job] = up.jobs()
+    assert r.status_code == 202 and r.json() == {"dev": DEV, **job}
+    assert (job["sha256"], job["size"], job["version"]) == (sha, len(FILE), f"upload-{sha[:8]}")
+    assert http.get(job["url"].removeprefix(api.API_URL)).content == FILE
+    assert post_ota().status_code == 409            # đang nạp
+    up.cloud(*up.chunks())
+    assert up.acks() == [("rejected", "a")] and len(up.jobs()) == 1
+
+
+@pytest.mark.parametrize("content,data,code", [
+    (b"hello", {}, 422), (b"", {}, 422), (FILE, {"dev": "../x"}, 422),
+    (b"\xe9" * (2 * 1024 * 1024 + 1), {}, 413), (FILE, {"dev": "esp-adc"}, 409), (FILE, {"dev": "chua-thay"}, 409),
+])
+def test_http_ota_rejected(up, content, data, code):
+    assert post_ota(content, **data).status_code == code
+    assert up.sent == [] and api.firmwares == {} and api.ota_busy == {}
+
+
+def test_http_ota_old_json_and_broker_down(up, monkeypatch):
+    assert http.post("/ota", json={"dev": DEV, "version": "1.1"}).status_code == 422
+    monkeypatch.setattr(api.mqttc, "publish", lambda topic, payload: SimpleNamespace(rc=4))
+    assert post_ota().status_code == 503
+    assert api.firmwares == {} and api.ota_busy == {}
+
+
+def test_old_version_command_is_rejected_with_ack(up):
+    api.ota_busy[DEV] = api.time.monotonic()        # kể cả khi đang nạp, và không làm mất khóa
+    up.cloud({"dev": DEV, "ota": "1.1"}, {"dev": DEV, "ota": 1.1, "x": 1})
+    assert [t for t, _ in up.sent] == [f"ack/{DEV}"] * 2
+    ack = json.loads(up.sent[0][1])
+    assert ack["ota"] == "rejected" and "phiên bản" in ack["detail"]
+    api.on_message(None, None, SimpleNamespace(topic=f"ack/{DEV}", payload=up.sent[0][1].encode()))
+    assert DEV in api.ota_busy
+    up.cloud({"dev": "a/b", "ota": "1.1"}, {"ota": "1.1"}, {"dev": ["x"], "ota": "1.1"})   # không có topic hợp lệ để trả
+    assert len(up.sent) == 2

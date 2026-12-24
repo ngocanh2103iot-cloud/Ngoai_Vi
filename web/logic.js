@@ -90,9 +90,6 @@ export function otaProgress(data) {
   return { state, text, finished: state !== "wait" };
 }
 
-/** Cùng quy tắc với api. */
-export const validVersion = (text) => /^[0-9][0-9A-Za-z.-]{0,31}$/.test(text);
-
 export const MAX_FIRMWARE = 2 * 1024 * 1024;   // cùng mặc định với UPLOAD_MAX_BYTES của api
 export const CHUNK_SIZE = 64 * 1024;           // base64 thành khoảng 87 KB, EMQX Serverless cho tối đa 1 MB một tin
 

@@ -68,7 +68,7 @@ def image_chip(path):
 
 
 def app_offset(chip):
-    return 0x0 if chip == "esp8266" else 0x10000   # cùng giá trị với đường Release (docs/ota.md)
+    return 0x0 if chip == "esp8266" else 0x10000   # platform-espressif8266 và application_offset của PlatformIO
 
 
 class Job(threading.Thread):
@@ -79,8 +79,7 @@ class Job(threading.Thread):
         self.dev = dev
         self.url, self.sha256 = spec["url"], spec["sha256"]
         self.size, self.version = int(spec["size"]), spec["version"]
-        self.chip = spec.get("chip")      # None: file từ web, hỏi chip đang cắm rồi mới biết offset
-        self.offset = int(spec["offset"], 16) if self.chip else None
+        self.chip = self.offset = None    # biết sau khi hỏi chip đang cắm
         self.released = queue.Queue()     # payload của ota/<dev>/released
         self.alive = threading.Event()    # cổng vừa trả đã gửi một dòng hợp lệ
         self.alive_dev = None             # tên trong dòng đó
@@ -152,23 +151,22 @@ class Job(threading.Thread):
                 f.write(chunk)
         self.report("verifying")
         if size != self.size:
-            raise OtaError(f"sai kích thước file, manifest ghi {self.size} byte")
+            raise OtaError(f"sai kích thước file, cần {self.size} byte")
         if digest.hexdigest() != self.sha256:
             raise OtaError("sai sha256")
 
     def check_chip(self, path):
-        """So chip trong header với chip đang cắm (với bản Release: esptool --chip kiểm tra chip ở bước sao lưu)."""
+        """Hỏi chip đang cắm, so với chip trong header của file, rồi chọn offset."""
         image = image_chip(path)
-        if self.chip is None:
-            try:
-                found = re.search(r"Connected to (ESP[\w-]+)", self.esptool("chip-id", timeout=self.left() - MIN_FLASH_S))
-            except OtaError:
-                self.reset_esp()
-                raise
-            if not found:
-                raise OtaError("esptool không cho biết loại chip")
-            self.chip = found[1].lower().replace("-", "")
-            self.offset = app_offset(self.chip)
+        try:
+            found = re.search(r"Connected to (ESP[\w-]+)", self.esptool("chip-id", timeout=self.left() - MIN_FLASH_S))
+        except OtaError:
+            self.reset_esp()
+            raise
+        if not found:
+            raise OtaError("esptool không cho biết loại chip")
+        self.chip = found[1].lower().replace("-", "")
+        self.offset = app_offset(self.chip)
         if image != self.chip:
             raise OtaError(f"file dành cho {image}, chip đang cắm là {self.chip}")
 

@@ -42,20 +42,17 @@ gateway sẽ bị báo mất liên lạc sau 60 giây, nên cập nhật reader 
 
 ## Cập nhật firmware
 
-Thẻ thiết bị hiện phiên bản firmware nếu ESP gửi trường `fw`. Mục **Cập nhật firmware** nhận phiên bản đã phát hành
-(ví dụ `1.1`), gửi `{"dev":"...","ota":"1.1"}` vào `cloud/cmd` và hiện tiến trình từ `ack/<dev>`. Chi tiết:
+Thẻ thiết bị hiện phiên bản firmware nếu ESP gửi trường `fw`. **Cập nhật firmware → Nạp file .bin** gửi một file từ máy bạn:
+chọn file, gõ lại tên thiết bị, bấm nạp, rồi theo dõi tiến trình từ `ack/<dev>`. Cách dùng và giới hạn:
 [docs/ota.md](../docs/ota.md).
 
-**Nạp file .bin** gửi thẳng một file từ máy bạn: chọn file, gõ lại tên thiết bị, bấm nạp. Cách dùng và giới hạn:
-[docs/ota.md](../docs/ota.md#nạp-file-bin-từ-web). Cần api, reader và flasher phát hành cùng bản có tính năng này; api cũ
-thì trang báo lỗi sau 10 giây. Trang phải mở qua `https` hoặc `localhost` thì trình duyệt mới tính được sha256.
+Cần api, reader và flasher cùng bản có tính năng này; api cũ thì trang báo lỗi sau 10 giây. Trang phải mở qua `https` hoặc
+`localhost` thì trình duyệt mới tính được sha256.
 
-**Không cần thêm quyền ACL:** cả yêu cầu lẫn gói file đều đi qua `cloud/cmd`, tiến trình về qua `ack/#`, tài khoản
+**Không cần thêm quyền ACL:** các gói file đi qua `cloud/cmd`, tiến trình về qua `ack/#`, tài khoản
 `dashboard` đã có cả hai. Nếu quyền Publish `cloud/cmd` trên EMQX có giới hạn QoS thì phải cho cả QoS 1.
 
 Vì vậy **ai có mật khẩu này đều nạp được firmware bất kỳ** vào các ESP đang online.
-
-Ở chế độ demo, nhập `9` để xem trường hợp quay lại bản cũ.
 
 Biểu đồ dùng được bằng bàn phím: Tab tới biểu đồ, phím mũi tên đi từng điểm, Page Up/Down đi 10 điểm, Home/End tới
 hai đầu, Esc để bỏ chọn.

@@ -5,8 +5,8 @@ Nhận lệnh từ HTTP và từ Cloud (`cloud/cmd`), kiểm tra bằng cùng m�
 | Endpoint | |
 |---|---|
 | `POST /cmd` | `{"dev":"esp-dht","cmd":"led","value":1}` → 200; lệnh sai 422; thiết bị offline 409 |
-| `POST /ota` | `{"dev":"quoc-dht","version":"1.1"}` → 202; xem [OTA](#ota) |
-| `GET /firmware/<id>` | file từ web đã ghép xong, cho flasher tải; chỉ có trong lúc nạp |
+| `POST /ota` | form `dev` và `file` (.bin) → 202; xem [OTA](#ota) |
+| `GET /firmware/<id>` | file đang chờ nạp, cho flasher tải; chỉ có trong lúc nạp |
 | `GET /devices` | `[{"dev":"esp-dht","status":"online"}]` |
 | `GET /health` | `{"version":"2.6","mqtt_connected":true}` |
 
@@ -36,29 +36,25 @@ esp-lcd:
 
 ## OTA
 
-Cập nhật firmware ESP từ release của repo này ([docs/ota.md](../docs/ota.md)). Từ Cloud: `{"dev":"...","ota":"1.1"}` vào
-`cloud/cmd`. [`ota.yaml`](ota.yaml) cố định gốc URL và khai thiết bị nào thuộc project nào; người gửi không đưa URL
-vào được.
+Nhận file `.bin`, kiểm tra rồi giao cho reader và flasher ([docs/ota.md](../docs/ota.md)). Hai đường vào:
 
-| Mã | Khi nào |
+- `POST /ota` dạng multipart, dùng trong LAN: `curl localhost:8000/ota -F dev=quoc-dht -F file=@firmware.bin`
+- các [gói file](../docs/protocol.md#gói-file-bin) từ `cloud/cmd` do web gửi, được ghép trong thư mục tạm.
+
+| Mã của `POST /ota` | Khi nào |
 |---|---|
 | 202 | đã giao cho reader và flasher; kết quả xem `ack/<dev>` |
-| 404 | không có bản phát hành đó |
-| 409 | thiết bị offline hoặc đang OTA |
-| 422 | sai định dạng, `ota.yaml` không khai thiết bị, manifest hỏng hoặc của thiết bị khác |
-| 502 / 503 | không tải được từ GitHub / chưa nối được broker |
+| 409 | thiết bị offline, đang OTA hoặc đang nhận một file khác |
+| 413 | file quá `UPLOAD_MAX_BYTES` |
+| 422 | thiếu trường, tên thiết bị sai, hoặc byte đầu của file không phải `0xE9` |
+| 503 | chưa nối được broker |
 
-### File .bin từ web
-
-Các [gói file](../docs/protocol.md#gói-file-bin) từ `cloud/cmd` được ghép trong thư mục tạm, kiểm tra, rồi giao cho reader và
-flasher như trên. Ghép ở api chứ không ở flasher vì api đã nghe `cloud/cmd`, đã biết thiết bị nào online và đang giữ khóa
-"mỗi thiết bị một OTA". flasher tải file từ api bằng đúng đường tải của Release nên không cần volume chung.
-
-File bị xóa khi OTA kết thúc hoặc phiên bị hủy.
+Ghép ở api chứ không ở flasher vì api đã nghe `cloud/cmd`, đã biết thiết bị nào online và đang giữ khóa "mỗi thiết bị một
+OTA". flasher tải file từ api qua HTTP nên không cần volume chung. File bị xóa khi OTA kết thúc hoặc phiên bị hủy.
 
 ## Dockerfile
 
-`python:3.11-slim`, FastAPI + uvicorn + paho-mqtt + pyyaml, copy cả `commands.yaml` và `ota.yaml`, chạy bằng user `edge`.
+`python:3.11-slim`, FastAPI + uvicorn + paho-mqtt + pyyaml + python-multipart, copy cả `commands.yaml`, chạy bằng user `edge`.
 
 ## Khối compose
 

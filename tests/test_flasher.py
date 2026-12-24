@@ -26,22 +26,17 @@ def ota(monkeypatch, tmp_path):
     source.write_bytes(FIRMWARE)
     ns = SimpleNamespace(log=[], held=False, alive=[DEV], chip="ESP32", fail={}, written=[], release=True, left=None)
     ns.spec = {"url": source.as_uri(), "sha256": hashlib.sha256(FIRMWARE).hexdigest(), "size": len(FIRMWARE),
-               "offset": "0x10000", "chip": "esp32", "version": "1.1"}
+               "version": "upload-1"}
 
     def deliver(topic, data, retain=False):
         payload = data if isinstance(data, bytes) else json.dumps(data).encode()
         flasher.on_message(flasher.mqttc, None, SimpleNamespace(topic=topic, payload=payload, retain=retain))
     ns.deliver = deliver
 
-    def set_file(data, **change):
+    def set_file(data):
         source.write_bytes(data)
-        ns.spec.update(sha256=hashlib.sha256(data).hexdigest(), size=len(data), **change)
+        ns.spec.update(sha256=hashlib.sha256(data).hexdigest(), size=len(data))
     ns.set_file = set_file
-
-    def from_web(data):
-        set_file(data, version="upload-1")
-        del ns.spec["chip"], ns.spec["offset"]
-    ns.from_web = from_web
 
     def publish(topic, payload, qos=0):
         data = json.loads(payload)
@@ -130,7 +125,7 @@ def test_bad_download_never_touches_port(ota, change, detail):
     ota.spec.update(change)
     ota.go()
     assert ota.states()[-1] == "failed" and detail in ota.detail()
-    assert not {"read-flash", "write-flash", "reset"} & set(ota.names())
+    assert not {"chip-id", "read-flash", "write-flash", "reset"} & set(ota.names())
     assert f"ota/{DEV}/failed" in ota.names()
 
 
@@ -158,7 +153,7 @@ def test_silent_port_rolls_back(ota):
     second_write = len(names) - 1 - names[::-1].index("write-flash")
     assert names.index(f"ota/{DEV}/done") < names.index(f"ota/{DEV}") < second_write
     request = dict(ota.log)[f"ota/{DEV}"]
-    assert request == {"version": "1.1", "port": PORT, "rollback": True}
+    assert request == {"version": "upload-1", "port": PORT, "rollback": True}
 
 
 def test_rollback_without_release_does_not_open_port(ota):
@@ -195,7 +190,7 @@ def test_second_request_ignored_while_running(ota):
 
 
 def test_esptool_refuses_without_holding():
-    job = flasher.Job("a", {"url": "", "sha256": "", "size": 1, "offset": "0x0", "chip": "esp8266", "version": "1"})
+    job = flasher.Job("a", {"url": "", "sha256": "", "size": 1, "version": "1"})
     with pytest.raises(AssertionError):
         job.esptool("read-flash", timeout=1)
 
@@ -223,9 +218,9 @@ def test_late_line_while_asking_port_back_is_success(ota, monkeypatch):
 @pytest.mark.parametrize("chip,data,offset", [
     ("ESP32", FIRMWARE, "0x10000"), ("ESP32-S3", image(9), "0x10000"), ("ESP8266", ESP8266, "0x0"),
 ])
-def test_file_from_web_detects_chip_and_offset(ota, chip, data, offset):
+def test_detects_chip_and_offset(ota, chip, data, offset):
     ota.chip = chip
-    ota.from_web(data)
+    ota.set_file(data)
     ota.go()
     assert ota.states()[-1] == "done" and ota.written == [data]
     assert ota.names().index("chip-id") < ota.names().index("read-flash")
@@ -237,29 +232,21 @@ def test_file_from_web_detects_chip_and_offset(ota, chip, data, offset):
 ])
 def test_wrong_chip_does_not_write(ota, chip, data):
     ota.chip = chip
-    ota.from_web(data)
+    ota.set_file(data)
     ota.go()
     assert ota.states()[-1] == "failed" and "chip" in ota.detail()
     assert not {"read-flash", "write-flash"} & set(ota.names())
 
 
-def test_release_header_is_checked_too(ota):
-    ota.set_file(image(9))                                      # manifest ghi esp32
-    ota.go()
-    assert ota.states()[-1] == "failed" and "esp32s3" in ota.detail()
-    assert not {"chip-id", "read-flash", "write-flash"} & set(ota.names())
-
-
 @pytest.mark.parametrize("data", [b"\xaa" + FIRMWARE[1:], b"\xe9" * 23, b"\x7fELF" * 10])
 def test_not_an_image_never_touches_port(ota, data):
-    ota.from_web(data)
+    ota.set_file(data)
     ota.go()
     assert ota.states()[-1] == "failed" and "0xE9" in ota.detail()
     assert not {"chip-id", "read-flash", "write-flash", "reset"} & set(ota.names())
 
 
 def test_chip_detection_error_restarts_old_firmware(ota):
-    ota.from_web(FIRMWARE)
     ota.fail = {"chip-id": ["No serial data received."]}
     ota.go()
     assert ota.states()[-1] == "failed" and ("reset", True) in ota.log and ota.written == []

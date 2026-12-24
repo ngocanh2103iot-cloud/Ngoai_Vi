@@ -1,32 +1,17 @@
 #include <Arduino.h>
-#include <DHT.h>
-#include <math.h>
+const int LED = 2;
+unsigned long lastBlink = 0, lastHb = 0;
+bool on = false;
 
-// Điền GPIO nối DATA của DHT11 rồi bỏ // ở dòng dưới.
-#define DHT_PIN 5
-#ifndef DHT_PIN
-#error "Dien GPIO DATA cua DHT11 vao DHT_PIN truoc khi build"
-#endif
-
-#ifndef FW_VERSION          // CI truyền vào khi build từ tag fw-<project>-v<version>
-#define FW_VERSION "dev"
-#endif
-
-DHT dht(DHT_PIN, DHT11);
-unsigned long seq = 0;
+void hb() { Serial.println("{\"dev\":\"esp-blink\",\"hb\":1,\"fw\":\"blink-A\"}"); }
 
 void setup() {
   Serial.begin(115200);
-  dht.begin();
+  pinMode(LED, OUTPUT);
+  hb();                                   // gửi ngay để flasher xác nhận sớm
 }
 
 void loop() {
-  delay(2000);
-  float t = dht.readTemperature();
-  float h = dht.readHumidity();
-  if (!isfinite(t) || !isfinite(h)) {
-    Serial.printf("{\"dev\":\"quoc-dht\",\"seq\":%lu,\"err\":\"read_fail\",\"fw\":\"%s\"}\n", seq++, FW_VERSION);
-  } else {
-    Serial.printf("{\"dev\":\"quoc-dht\",\"seq\":%lu,\"temp\":%.1f,\"hum\":%.1f,\"fw\":\"%s\"}\n", seq++, t, h, FW_VERSION);
-  }
+  if (millis() - lastBlink >= 500) { lastBlink = millis(); on = !on; digitalWrite(LED, on); }
+  if (millis() - lastHb >= 5000)   { lastHb = millis(); hb(); }
 }

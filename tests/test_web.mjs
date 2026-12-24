@@ -1,7 +1,7 @@
 // Chạy: node --test tests/test_web.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkParam, CHUNK_SIZE, decimals, firmwareProblem, formatAge, formatNumber, isBinary, lostBetween, MAX_FIRMWARE, numericFields, otaProgress, parseMeta, presence, Series, toHex, uploadChunks, validVersion } from "../web/logic.js";
+import { checkParam, CHUNK_SIZE, decimals, firmwareProblem, formatAge, formatNumber, isBinary, lostBetween, MAX_FIRMWARE, numericFields, otaProgress, parseMeta, presence, Series, toHex, uploadChunks } from "../web/logic.js";
 
 test("checkParam giống api", () => {
   const int = { type: "int", min: 0, max: 1 }, str = { type: "str", max_len: 3, ascii: true };
@@ -87,11 +87,6 @@ test("otaProgress", () => {
   assert.equal(otaProgress({ ota: "done", version: "1.1" }).state, "ok");
   assert.ok(otaProgress({ ota: "rolled_back", version: "1.1" }).finished);
   for (const other of [{ ack: "led" }, { ack: "led", ota: "done" }, { ota: "constructor" }, {}]) assert.equal(otaProgress(other), null);
-});
-
-test("validVersion giống api", () => {
-  for (const ok of ["1.1", "2", "1.0-rc1"]) assert.ok(validVersion(ok), ok);
-  for (const bad of ["", "v1", "1/2", "1 1", "1".repeat(33)]) assert.ok(!validVersion(bad), bad);
 });
 
 test("uploadChunks: ghép lại đúng file, đủ trường, vừa giới hạn tin của broker", () => {

@@ -41,8 +41,7 @@ thử, triển khai và cấu hình tài khoản: [web/README.md](web/README.md)
 
 ## Cập nhật firmware ESP từ xa
 
-Đẩy tag `fw-<project>-v<version>` để GitHub build, rồi gửi yêu cầu bằng web hoặc `POST /ota`; hoặc nạp thẳng một file
-`.bin` từ web: [docs/ota.md](docs/ota.md).
+Gửi file `.bin` từ web, hoặc bằng `POST /ota` trong LAN; máy Edge tự nạp vào ESP: [docs/ota.md](docs/ota.md).
 
 ## Cấu hình máy
 

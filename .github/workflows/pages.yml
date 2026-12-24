@@ -23,6 +23,13 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+      # trình duyệt giữ file 10 phút: thêm ?v=<commit> để HTML mới không ghép với CSS/JS cũ
+      - name: Gắn phiên bản vào đường dẫn CSS và JS
+        run: |
+          sed -i -E "s/\"(style\.css|app\.js)\"/\"\1?v=$GITHUB_SHA\"/" web/index.html
+          sed -i -E "s/\"\.\/(config|logic|demo)\.js\"/\".\/\1.js?v=$GITHUB_SHA\"/" web/app.js
+          test "$(grep -c "?v=$GITHUB_SHA" web/index.html)" = 2
+          test "$(grep -c "?v=$GITHUB_SHA" web/app.js)" = 3
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

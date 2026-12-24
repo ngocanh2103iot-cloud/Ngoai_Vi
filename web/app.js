@@ -434,7 +434,7 @@ function createChart(field) {
       plot = new uPlot({
         ...size(),
         legend: { show: false },
-        padding: [8, 6, 0, 0],
+        padding: [8, 18, 0, 0],    // đủ chỗ cho nửa nhãn giờ ở mép phải
         cursor: { y: false, drag: { setScale: false } },
         scales: { x: { range: (_, min, max) => [max - WINDOW_S, max] } },
         axes: [

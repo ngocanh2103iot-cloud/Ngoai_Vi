@@ -67,5 +67,27 @@ Danh sách lệnh: [`api/commands.yaml`](../api/commands.yaml).
 | `status/gateway` | reader → | có | trạng thái của reader, kèm Last Will |
 | `cmd/<dev>` | api → reader | không | lệnh xuống ESP |
 | `cloud/cmd` | Cloud → api | không | lệnh kèm `dev`, chưa kiểm tra |
+| `meta/commands` | api → | có | danh sách lệnh hợp lệ, QoS 1 (bridge đẩy lên Cloud) |
 
 Khi `status/gateway` là `offline`, các `status/<dev>` có thể đã cũ: coi mọi thiết bị là offline.
+
+### `meta/commands`
+
+Nội dung `api/commands.yaml` đổi sang JSON: thiết bị → lệnh → tham số → quy tắc. Lệnh không tham số là `{}`.
+api đọc file một lần khi khởi động và publish mỗi khi kết nối được broker.
+
+```json
+{
+  "esp-lcd": {
+    "text": {
+      "line": {"type": "int", "min": 0, "max": 1},
+      "value": {"type": "str", "max_len": 16, "ascii": true}
+    },
+    "clear": {}
+  }
+}
+```
+
+- `int`: `min`, `max`. `str`: `max_len` (số ký tự), `ascii` (`true` = chỉ 0x20-0x7E). Các giới hạn đều có thể vắng.
+- File thiếu, sai cú pháp hoặc khai sai quy tắc: `{"error":"<mô tả>"}`, `error` là chuỗi. Khi đó api từ chối mọi lệnh.
+- Nhiều máy Edge dùng chung một broker Cloud thì ghi đè lên nhau; các máy cần chạy cùng phiên bản api.

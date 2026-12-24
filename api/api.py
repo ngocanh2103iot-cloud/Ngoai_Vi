@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 MQTT_HOST = os.getenv("MQTT_HOST", "mosquitto")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 TOPIC_CLOUD = os.getenv("TOPIC_CLOUD", "cloud/cmd")
+TOPIC_META = "meta/commands"
 GATEWAY = "gateway"
 APP_VERSION = os.getenv("APP_VERSION", "dev")
 
@@ -24,7 +25,10 @@ def log(msg):
 
 
 def load_commands(path):
-    """Đọc commands.yaml thành {dev: {lệnh: {tham số: quy tắc}}}; file hỏng → {} (từ chối mọi lệnh)."""
+    """Đọc commands.yaml thành ({dev: {lệnh: {tham số: quy tắc}}}, JSON cho meta/commands).
+
+    File hỏng → ({}, {"error": mô tả}): từ chối mọi lệnh.
+    """
     try:
         commands = {dev: {cmd: params or {} for cmd, params in (cmds or {}).items()}
                     for dev, cmds in yaml.safe_load(path.read_text(encoding="utf-8")).items()}
@@ -35,13 +39,13 @@ def load_commands(path):
                     if limits is None or any(type(v) is not limits.get(k)
                                              for k, v in rule.items() if k != "type"):
                         raise ValueError(f"{dev}.{cmd}.{name} khai sai: {rule}")
-        return commands
+        return commands, json.dumps(commands, ensure_ascii=False)
     except Exception as e:  # sai kiểu nào cũng không được làm api chết hoặc bỏ sót giới hạn
         log(f"LỖI {path.name}: {type(e).__name__}: {e} → từ chối mọi lệnh")
-        return {}
+        return {}, json.dumps({"error": f"{type(e).__name__}: {e}"}, ensure_ascii=False)
 
 
-COMMANDS = load_commands(Path(__file__).with_name("commands.yaml"))
+COMMANDS, META = load_commands(Path(__file__).with_name("commands.yaml"))
 
 
 def check_param(name, value, rule):
@@ -102,6 +106,7 @@ def on_connect(client, userdata, flags, reason_code, properties):
     log(f"MQTT kết nối {MQTT_HOST}:{MQTT_PORT} ({reason_code}), nghe {TOPIC_CLOUD}, status/+")
     status.clear()   # broker gửi lại toàn bộ tin retain sau khi subscribe
     client.subscribe([(TOPIC_CLOUD, 0), ("status/+", 0)])
+    client.publish(TOPIC_META, META, qos=1, retain=True)   # mỗi lần kết nối: broker nội bộ không lưu tin retain
 
 
 def on_message(client, userdata, msg):

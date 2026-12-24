@@ -30,6 +30,7 @@ esp-lcd:
 - Thiết bị không có trong file, hoặc lệnh không thuộc thiết bị đó → 422.
 - File thiếu, sai cú pháp hoặc khai sai quy tắc: api vẫn chạy, ghi log `LỖI commands.yaml` và từ chối
   **mọi** lệnh.
+- Danh sách lệnh (hoặc lỗi) được publish lên [`meta/commands`](../docs/protocol.md#metacommands) cho dashboard web.
 
 ## Dockerfile
 

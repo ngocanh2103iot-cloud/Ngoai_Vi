@@ -1,0 +1,80 @@
+// Phần không đụng tới DOM; kiểm tra bằng: node --test tests/test_web.mjs
+
+export const WINDOW_S = 300;       // biểu đồ 5 phút
+// shortcut: tối đa 5 điểm/giây (1500 điểm/5 phút), đỉnh ngắn hơn 200 ms có thể không lên biểu đồ;
+// cần xem tín hiệu nhanh hơn thì đổi sang gộp min/max theo ô thời gian
+export const MIN_STEP_S = 0.2;
+
+/** Kiểm tra giá trị nhập (chuỗi) theo quy tắc của meta/commands. Trả {value} hoặc {error}. */
+export function checkParam(text, rule) {
+  if (rule.type === "int") {
+    const value = Number(text);
+    if (text.trim() === "" || !Number.isSafeInteger(value)) return { error: "Cần nhập số nguyên" };
+    if (value < rule.min || value > rule.max) return { error: `Ngoài khoảng cho phép (${describeRule(rule)})` };
+    return { value };
+  }
+  const length = [...text].length;   // đếm ký tự như Python, không phải đơn vị UTF-16
+  if (length > rule.max_len) return { error: `Dài ${length} ký tự, tối đa ${rule.max_len}` };
+  if (rule.ascii && !/^[\x20-\x7e]*$/.test(text)) return { error: "Chỉ dùng ký tự ASCII (không dấu tiếng Việt)" };
+  return { value: text };
+}
+
+export function describeRule(rule) {
+  if (rule.type === "int") {
+    if (rule.min !== undefined && rule.max !== undefined) return `${rule.min} đến ${rule.max}`;
+    if (rule.min !== undefined) return `từ ${rule.min}`;
+    if (rule.max !== undefined) return `tối đa ${rule.max}`;
+    return "số nguyên";
+  }
+  return [rule.max_len !== undefined && `tối đa ${rule.max_len} ký tự`, rule.ascii && "ASCII"]
+    .filter(Boolean).join(", ") || "chuỗi";
+}
+
+/** Số dòng mất giữa hai seq; seq lùi hoặc lặp lại (ESP khởi động lại, tin trùng) không tính là mất. */
+export function lostBetween(previous, seq) {
+  return previous !== null && seq > previous + 1 ? seq - previous - 1 : 0;
+}
+
+/** Mọi trường số của một tin sensor, trừ seq. */
+export function numericFields(data) {
+  return Object.entries(data).filter(([name, v]) => name !== "seq" && typeof v === "number");
+}
+
+/** Đọc meta/commands. Trả {commands} hoặc {error}. */
+export function parseMeta(text) {
+  let data;
+  try { data = JSON.parse(text); } catch { return { error: "nội dung meta/commands không phải JSON" }; }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return { error: "nội dung meta/commands sai cấu trúc" };
+  }
+  // "error" là object thì đó là một thiết bị tên error
+  if (typeof data.error === "string") return { error: data.error };
+  return { commands: data };
+}
+
+/** Chuỗi số liệu của một thiết bị: các trường dùng chung trục thời gian, chỉ giữ 5 phút gần nhất. */
+export class Series {
+  times = [];
+  fields = new Map();   // tên trường → mảng cùng độ dài với times, null = tin đó không có trường này
+
+  add(t, entries) {
+    const last = this.times.at(-1);
+    if (last - t > WINDOW_S) {          // đồng hồ Edge vừa được chỉnh lùi: bắt đầu lại
+      this.times = [];
+      for (const name of this.fields.keys()) this.fields.set(name, []);
+    } else if (t - last < MIN_STEP_S) {   // quá dày, hoặc tin cũ đến muộn
+      return;
+    }
+    this.times.push(t);
+    const values = new Map(entries);
+    for (const name of values.keys()) {
+      if (!this.fields.has(name)) this.fields.set(name, Array(this.times.length - 1).fill(null));
+    }
+    for (const [name, column] of this.fields) column.push(values.get(name) ?? null);
+    const expired = this.times.findIndex((x) => x >= t - WINDOW_S);
+    if (expired > 0) {
+      this.times.splice(0, expired);
+      for (const column of this.fields.values()) column.splice(0, expired);
+    }
+  }
+}

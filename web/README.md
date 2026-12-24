@@ -1,0 +1,77 @@
+# Dashboard web
+
+Trang tĩnh (HTML, CSS, JavaScript thuần, không bước build) xem số liệu và gửi lệnh qua EMQX Cloud bằng
+MQTT trên WebSocket. Thiết bị, trường số liệu và bảng điều khiển đều suy ra từ topic và payload
+([giao thức](../docs/protocol.md)).
+
+## Chạy thử cục bộ
+
+```bash
+cd web && python3 -m http.server 8080
+```
+
+- <http://localhost:8080/?demo=1>: dữ liệu giả lập, không cần broker. Ở `demo-lcd`, lệnh `text` với giá trị `err`
+  cho ack lỗi, `timeout` cho trường hợp không có xác nhận.
+- <http://localhost:8080/>: kết nối thật. Mở *Cài đặt kết nối*, điền `wss://<địa chỉ broker>:8084/mqtt`, tên
+  đăng nhập và mật khẩu.
+
+Mở thẳng file `index.html` không chạy được, phải qua máy chủ HTTP.
+
+Có thể điền sẵn `MQTT_URL` và `USERNAME` trong [`config.js`](config.js). **Không** điền `PASSWORD`: file được
+commit và công khai.
+
+Kiểm tra phần xử lý dữ liệu: `node --test tests/test_web.mjs` (chạy ở thư mục gốc của repo).
+
+## Đưa lên GitHub Pages
+
+1. Trên GitHub: **Settings → Pages → Source: GitHub Actions** (không chọn *Deploy from a branch*).
+2. Push thay đổi trong `web/` lên `main`, hoặc chạy tay workflow
+   [`pages.yml`](../.github/workflows/pages.yml) ở tab **Actions**. Chỉ thư mục `web/` được xuất bản.
+3. Trang ở `https://<tài khoản>.github.io/Ngoai_Vi/`.
+
+## Chuẩn bị trên từng máy Edge
+
+1. Cập nhật api lên bản có publish `meta/commands` ([phát hành](../README.md#phát-hành-phiên-bản),
+   [cập nhật](../README.md#cập-nhật--quay-lại-phiên-bản-trên-thiết-bị)).
+2. Thêm vào `mosquitto/bridge.conf`, cạnh các dòng `topic ... out` khác:
+
+   ```
+   topic meta/# out 1
+   ```
+
+3. Khởi động lại broker: `docker compose restart mosquitto`.
+
+Thiếu bước này thì trang vẫn hiện số liệu nhưng báo chưa nhận được danh sách lệnh.
+
+## Bảo mật
+
+Tạo user EMQX riêng cho trang web. **Không dùng tài khoản của bridge.**
+
+1. EMQX Cloud → **Access Control → Authentication**: thêm user `dashboard`.
+2. **Access Control → Authorization**: thêm quyền cho đúng user `dashboard`:
+
+   | Quyền | Hành động | Topic |
+   |---|---|---|
+   | Allow | Subscribe | `sensor/#` |
+   | Allow | Subscribe | `status/#` |
+   | Allow | Subscribe | `ack/#` |
+   | Allow | Subscribe | `meta/#` |
+   | Allow | Publish | `cloud/cmd` |
+   | Deny | Publish và Subscribe | `#` |
+
+   Dòng Deny phải xét sau các dòng Allow. Chỉ chặn cho user này, đừng chặn nhầm user của bridge.
+
+- Mật khẩu nhập trên trình duyệt **không bí mật tuyệt đối**: nó nằm trong `localStorage`, ai dùng được trình duyệt
+  đó đều đọc được, và các trang khác cùng tên miền `<tài khoản>.github.io` cũng vậy.
+- An toàn dựa vào hai lớp: ACL ở trên giới hạn user làm được gì, và api trên Edge kiểm tra mọi lệnh theo
+  `commands.yaml`. Kiểm tra trên trình duyệt chỉ để báo lỗi sớm.
+- Ai có mật khẩu này vẫn gửi được mọi lệnh hợp lệ. Lộ thì đổi mật khẩu user `dashboard` trên EMQX.
+
+## Giới hạn
+
+- Biểu đồ chỉ có dữ liệu từ lúc mở trang, giữ 5 phút, tối đa 5 điểm mỗi giây cho một thiết bị.
+- Edge mất mạng thì `status/<dev>` trên Cloud có thể còn là `online` cũ; lúc đó lệnh sẽ báo không nhận được xác nhận.
+
+## Thư viện
+
+Nằm sẵn trong `vendor/`, giấy phép MIT: mqtt.js 5.18.1, uPlot 1.6.32.

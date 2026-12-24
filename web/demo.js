@@ -1,0 +1,56 @@
+// ?demo=1: đi qua cùng onMessage với dữ liệu thật, chỉ khác nguồn tin.
+
+const COMMANDS = {
+  "demo-lcd": {
+    text: { line: { type: "int", min: 0, max: 1 }, value: { type: "str", max_len: 16, ascii: true } },
+    clear: {},
+    backlight: { value: { type: "int", min: 0, max: 1 } },
+  },
+  "demo-dht": { led: { value: { type: "int", min: 0, max: 1 } } },
+  "demo-adc": { led: { value: { type: "int", min: 0, max: 1 } } },
+};
+
+const wave = (t, period, amplitude) => amplitude * Math.sin((2 * Math.PI * t) / period) + (Math.random() - 0.5) * amplitude * 0.2;
+const round = (v, digits) => Number(v.toFixed(digits));
+
+const SENSORS = [
+  { dev: "demo-dht", port: "ttyUSB0", every: 2,
+    read: (t) => ({ temp: round(24 + wave(t, 240, 1.5), 1), hum: round(65 + wave(t, 180, 4), 1) }) },
+  { dev: "demo-imu", port: "ttyUSB1", every: 0.5,
+    read: (t) => ({
+      ax: round(wave(t, 20, 0.8), 2), ay: round(wave(t, 33, 0.5), 2), az: round(9.81 + wave(t, 15, 0.2), 2),
+      gx: round(wave(t, 12, 0.05), 4), gy: round(wave(t, 18, 0.03), 4), gz: round(wave(t, 25, 0.02), 4),
+    }) },
+];
+
+/** Bắt đầu giả lập; trả hàm nhận lệnh thay cho publish vào cloud/cmd. */
+export function startDemo(onMessage) {
+  const send = (topic, data) => onMessage(topic, typeof data === "string" ? data : JSON.stringify(data));
+
+  send("status/gateway", "online");
+  send("status/edge/demo-pi", "1");
+  send("status/edge/demo-bbb", "0");
+  for (const dev of ["demo-dht", "demo-imu", "demo-lcd"]) send(`status/${dev}`, "online");
+  send("status/demo-adc", "offline");
+  send("meta/commands", COMMANDS);
+
+  const now = Date.now() / 1000;
+  for (const { dev, port, every, read } of SENSORS) {
+    let seq = 0;
+    const tick = (t) => {
+      seq += seq === 40 ? 4 : 1;                                  // một lần nhảy seq: mất 3 dòng
+      const values = seq % 30 === 0 && dev === "demo-dht" ? { err: "read_fail" } : read(t);
+      send(`sensor/${dev}`, { dev, seq, ...values, ts: new Date(t * 1000).toISOString(), port });
+    };
+    for (let t = now - 300; t < now; t += every) tick(t);         // có sẵn 5 phút để xem biểu đồ
+    setInterval(() => tick(Date.now() / 1000), every * 1000);
+  }
+
+  return (payload) => {
+    const { dev, cmd, value } = JSON.parse(payload);
+    if (value === "timeout") return;                              // gõ "timeout" / "err" để xem hai trường hợp lỗi
+    const ack = { dev, ack: cmd, ts: new Date().toISOString(), port: "ttyUSB2" };
+    if (value === "err") ack.err = "demo_fail";
+    setTimeout(() => send(`ack/${dev}`, ack), 600);
+  };
+}

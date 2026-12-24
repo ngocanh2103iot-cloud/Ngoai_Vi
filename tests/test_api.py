@@ -1,8 +1,12 @@
 import importlib.util
+import json
 import shutil
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -90,6 +94,23 @@ def test_cloud(sent, capsys):
     assert len(sent) == 1
 
 
+def published_meta(module):
+    """Giả lập broker vừa nhận kết nối, trả nội dung meta/commands mà api publish."""
+    client = Mock()
+    module.on_connect(client, None, None, "Success", None)
+    client.publish.assert_called_once()
+    (topic, payload), options = client.publish.call_args
+    assert topic == "meta/commands"
+    assert options == {"qos": 1, "retain": True}
+    return json.loads(payload)
+
+
+def test_meta_commands_matches_yaml():
+    raw = yaml.safe_load(Path(api.__file__).with_name("commands.yaml").read_text(encoding="utf-8"))
+    assert published_meta(api) == raw
+    assert published_meta(api)["esp-lcd"]["clear"] == {}
+
+
 @pytest.mark.parametrize("text", [
     None,                                              # thiếu file
     "esp-dht: {led: [",                                # sai cú pháp
@@ -99,6 +120,7 @@ def test_cloud(sent, capsys):
     "esp-dht: {led: {value: {type: bool}}}",
     "esp-dht: {led: {value: {type: int, maxx: 1}}}",   # gõ sai tên giới hạn
     "esp-dht: {led: {value: {type: int, max: '1'}}}",
+    "2026-01-01: {led: {}}",                           # YAML đọc thành ngày, không đổi ra JSON được
 ])
 def test_bad_commands_yaml_starts_and_rejects_all(tmp_path, capsys, text):
     shutil.copy(api.__file__, tmp_path / "api.py")
@@ -113,5 +135,7 @@ def test_bad_commands_yaml_starts_and_rejects_all(tmp_path, capsys, text):
         assert client.get("/health").status_code == 200
         body = {"dev": "esp-dht", "cmd": "led", "value": 1}
         assert client.post("/cmd", json=body).status_code == 422
+        meta = published_meta(bad)
+        assert list(meta) == ["error"] and meta["error"]
     finally:
         bad.mqttc.loop_stop()

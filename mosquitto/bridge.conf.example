@@ -11,3 +11,4 @@ topic sensor/# out 1
 topic cloud/cmd in 1
 topic status/# out 1
 topic ack/# out 1
+topic meta/# out 1

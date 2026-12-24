@@ -32,6 +32,11 @@ curl localhost:8000/devices
 curl localhost:8000/health                               # có phiên bản đang chạy
 ```
 
+## Dashboard web
+
+Trang tĩnh trong [`web/`](web/README.md) xem số liệu và gửi lệnh qua EMQX Cloud, đưa lên GitHub Pages. Cách chạy
+thử, triển khai và cấu hình tài khoản: [web/README.md](web/README.md).
+
 ## Cấu hình máy
 
 Reader chỉ mở cổng thuộc nhóm `esp` của host ([giải thích](reader/README.md#cô-lập-cổng-bằng-nhóm-esp)).

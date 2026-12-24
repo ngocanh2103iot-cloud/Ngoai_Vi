@@ -54,6 +54,28 @@ export function numericFields(data) {
   return Object.entries(data).filter(([name, v]) => name !== "seq" && typeof v === "number");
 }
 
+/** Số chữ số thập phân cần để hiện v (tối đa 6). */
+export function decimals(v) {
+  const text = String(Number(v.toPrecision(7)));
+  return text.includes("e") ? 0 : Math.min(text.split(".")[1]?.length ?? 0, 6);
+}
+
+/** Hiện số với ít nhất `digits` chữ số thập phân, để 25 và 24.6 thẳng hàng. */
+export function formatNumber(v, digits) {
+  const text = String(Number(v.toPrecision(7)));
+  return text.includes("e") ? text : v.toFixed(Math.max(digits, decimals(v)));
+}
+
+export function formatAge(seconds) {
+  if (seconds < 60) return `${Math.floor(seconds)} giây`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} phút`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} giờ`;
+  return `${Math.floor(seconds / 86400)} ngày`;
+}
+
+/** Tham số chỉ có hai giá trị (0/1): hiện hai nút thay cho ô số. */
+export const isBinary = (rule) => rule.type === "int" && rule.max - rule.min === 1;
+
 /** Đọc meta/commands. Trả {commands} hoặc {error}. */
 export function parseMeta(text) {
   let data;

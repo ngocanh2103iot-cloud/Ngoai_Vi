@@ -7,7 +7,7 @@ const COMMANDS = {
     backlight: { value: { type: "int", min: 0, max: 1 } },
   },
   "demo-dht": { led: { value: { type: "int", min: 0, max: 1 } } },
-  "demo-oled": { clear: {} },
+  "demo-soil": { pump: { value: { type: "int", min: 0, max: 1 } } },
   "demo-adc": { led: { value: { type: "int", min: 0, max: 1 } } },
 };
 
@@ -22,6 +22,8 @@ const SENSORS = [
       ax: round(wave(t, 20, 0.8), 2), ay: round(wave(t, 33, 0.5), 2), az: round(9.81 + wave(t, 15, 0.2), 2),
       gx: round(wave(t, 12, 0.05), 4), gy: round(wave(t, 18, 0.03), 4), gz: round(wave(t, 25, 0.02), 4),
     }) },
+  // máy Edge đã rớt: chỉ còn số liệu cũ và tin retain
+  { dev: "demo-soil", port: "ttyUSB0", every: 5, stoppedAgo: 90, read: (t) => ({ moisture: round(41 + wave(t, 200, 3), 1) }) },
 ];
 
 /** Bắt đầu giả lập; trả hàm nhận lệnh thay cho publish vào cloud/cmd. */
@@ -34,22 +36,22 @@ export function startDemo(onMessage) {
   };
   refresh();
   setInterval(refresh, 20000);
-  send("status/demo-oled", "online", true);                       // máy Edge đã rớt: chỉ còn tin retain
+  send("status/demo-soil", "online", true);
   send("status/edge/demo-pi", "1");
   send("status/edge/demo-bbb", "0");
   send("status/demo-adc", "offline", true);
   send("meta/commands", COMMANDS);
 
   const now = Date.now() / 1000;
-  for (const { dev, port, every, read } of SENSORS) {
+  for (const { dev, port, every, read, stoppedAgo = 0 } of SENSORS) {
     let seq = 0;
     const tick = (t) => {
       seq += seq === 40 ? 4 : 1;                                  // một lần nhảy seq: mất 3 dòng
       const values = seq % 30 === 0 && dev === "demo-dht" ? { err: "read_fail" } : read(t);
-      send(`sensor/${dev}`, { dev, seq, ...values, ts: new Date(t * 1000).toISOString(), port });
+      send(`sensor/${dev}`, { dev, seq, ...values, ts: new Date(t * 1000).toISOString(), port }, stoppedAgo > 0);
     };
-    for (let t = now - 300; t < now; t += every) tick(t);         // có sẵn 5 phút để xem biểu đồ
-    setInterval(() => tick(Date.now() / 1000), every * 1000);
+    for (let t = now - 300; t < now - stoppedAgo; t += every) tick(t);         // có sẵn 5 phút để xem biểu đồ
+    if (!stoppedAgo) setInterval(() => tick(Date.now() / 1000), every * 1000);
   }
 
   return (payload) => {

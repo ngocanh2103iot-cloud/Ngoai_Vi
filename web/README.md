@@ -11,7 +11,8 @@ cd web && python3 -m http.server 8080
 ```
 
 - <http://localhost:8080/?demo=1>: dữ liệu giả lập, không cần broker. Ở `demo-lcd`, lệnh `text` với giá trị `err`
-  cho ack lỗi, `timeout` cho trường hợp không có xác nhận. `demo-oled` ở trạng thái đang chờ, sau 10 giây thành mất liên lạc.
+  cho ack lỗi, `timeout` cho trường hợp không có xác nhận. `demo-soil` ở trạng thái
+  đang chờ, sau 10 giây thành mất liên lạc.
 - <http://localhost:8080/>: kết nối thật. Mở *Cài đặt kết nối*, điền `wss://<địa chỉ broker>:8084/mqtt`, tên
   đăng nhập và mật khẩu.
 
@@ -32,12 +33,15 @@ Kiểm tra phần xử lý dữ liệu: `node --test tests/test_web.mjs` (chạy
 | offline | reader báo `offline` cho thiết bị, hoặc `status/gateway` là `offline` |
 | không rõ | trang chưa kết nối broker, hoặc chưa có trạng thái nào của thiết bị |
 
-Chỉ gửi được lệnh khi thiết bị online; các trường hợp khác nút bị khóa và có ghi lý do. Gateway dùng cùng quy tắc,
+Thiết bị không online thì số liệu được làm mờ và ghi tin cuối cách đây bao lâu. Chỉ gửi được lệnh khi thiết bị online; các trường hợp khác nút bị khóa và có ghi lý do. Gateway dùng cùng quy tắc,
 chỉ tính tin `status/gateway`.
 
 Reader từ bản 2.6 gửi lại `online` mỗi 20 giây nên ngưỡng 60 giây chịu được mất hai nhịp. Ngưỡng là `STALE_S`
 trong [`logic.js`](logic.js). **Reader cũ hơn 2.6** không gửi lại: thiết bị không có số liệu định kỳ (như LCD) và
 gateway sẽ bị báo mất liên lạc sau 60 giây, nên cập nhật reader trước khi đưa bản web này lên.
+
+Biểu đồ dùng được bằng bàn phím: Tab tới biểu đồ, phím mũi tên đi từng điểm, Page Up/Down đi 10 điểm, Home/End tới
+hai đầu, Esc để bỏ chọn.
 
 ## Đưa lên GitHub Pages
 

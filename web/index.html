@@ -19,8 +19,12 @@
     <p id="conn" class="conn" data-state="wait" role="status">
       <strong id="conn-state">Đang tải</strong> <span id="conn-reason"></span>
     </p>
+    <a class="to-log" href="#h-log">Nhật ký</a>
     <button id="reconnect" type="button">Kết nối lại</button>
   </div>
+</header>
+
+<main>
   <details id="settings">
     <summary>Cài đặt kết nối</summary>
     <form id="settings-form">
@@ -37,9 +41,7 @@
       <p class="hint">Lưu trong trình duyệt này, kể cả mật khẩu. Đừng dùng trên máy chung.</p>
     </form>
   </details>
-</header>
 
-<main>
   <section aria-labelledby="h-system">
     <h2 id="h-system">Hệ thống</h2>
     <ul id="system" class="chips"><li class="empty">Chưa nhận được trạng thái</li></ul>
@@ -47,6 +49,7 @@
 
   <section aria-labelledby="h-devices">
     <h2 id="h-devices">Thiết bị</h2>
+    <p id="summary" class="summary" role="status" aria-atomic="true"></p>
     <p id="meta-notice" class="notice">Chưa nhận được danh sách lệnh (meta/commands), chưa điều khiển được thiết bị.</p>
     <div id="devices" class="devices"><p class="empty">Chưa có thiết bị nào</p></div>
   </section>

@@ -1,7 +1,7 @@
 // Chạy: node --test tests/test_web.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkParam, lostBetween, numericFields, parseMeta, presence, Series } from "../web/logic.js";
+import { checkParam, decimals, formatAge, formatNumber, isBinary, lostBetween, numericFields, parseMeta, presence, Series } from "../web/logic.js";
 
 test("checkParam giống api", () => {
   const int = { type: "int", min: 0, max: 1 }, str = { type: "str", max_len: 3, ascii: true };
@@ -23,6 +23,19 @@ test("seq", () => {
 
 test("numericFields bỏ seq và trường không phải số", () => {
   assert.deepEqual(numericFields({ dev: "a", seq: 1, temp: 2.5, err: "x", port: "p" }), [["temp", 2.5]]);
+});
+
+test("định dạng số và thời gian", () => {
+  assert.deepEqual([25, 24.6, -0.0334, 0.1 + 0.2].map(decimals), [0, 1, 4, 1]);
+  assert.equal(formatNumber(25, 1), "25.0");
+  assert.equal(formatNumber(24.65, 1), "24.65");
+  assert.equal(formatNumber(1e-9, 2), "1e-9");
+  assert.deepEqual([5, 90, 7200, 200000].map(formatAge), ["5 giây", "1 phút", "2 giờ", "2 ngày"]);
+});
+
+test("isBinary", () => {
+  assert.ok(isBinary({ type: "int", min: 0, max: 1 }));
+  for (const rule of [{ type: "int", min: 0, max: 2 }, { type: "int" }, { type: "str", max_len: 1 }]) assert.ok(!isBinary(rule));
 });
 
 test("parseMeta", () => {

@@ -1,5 +1,8 @@
 import * as config from "./config.js";
-import { checkParam, describeRule, lostBetween, numericFields, parseMeta, presence, Series, STALE_S, WINDOW_S } from "./logic.js";
+import {
+  checkParam, decimals, describeRule, formatAge, formatNumber, isBinary, lostBetween, numericFields, parseMeta, presence,
+  Series, STALE_S, WINDOW_S,
+} from "./logic.js";
 
 const { mqtt, uPlot } = window;
 const DEMO = new URLSearchParams(location.search).get("demo") === "1";
@@ -93,6 +96,7 @@ function connect({ url, username, password }) {
     showConnection("bad", "Lỗi", problem);
     log(`Lỗi kết nối: ${problem}`, true);
     $("settings").open = true;
+    $("settings").scrollIntoView();
     return;
   }
 
@@ -242,12 +246,17 @@ function renderSystem() {
 
 /* ---------- thẻ thiết bị ---------- */
 
+// thẻ cao thấp khác nhau: mỗi thẻ chiếm số hàng 8px vừa đủ (cộng 16px khoảng cách) để không chừa ô trống
+const cardSizes = new ResizeObserver((entries) => {
+  for (const { target } of entries) target.style.gridRow = `span ${Math.ceil((target.offsetHeight + 16) / 8)}`;
+});
+
 function getDevice(name) {
   let device = devices.get(name);
   if (device) return device;
   const ui = {
     badge: el("span", { className: "state" }),
-    seen: el("p", { className: "meta", textContent: "Chưa có dữ liệu" }),
+    seen: el("p", { className: "meta" }),
     err: el("p", { className: "err", hidden: true }),
     lost: el("p", { className: "lost", hidden: true }),
     fields: el("div", { className: "fields" }),
@@ -266,6 +275,7 @@ function getDevice(name) {
   $("devices").querySelector(".empty")?.remove();
   const next = [...devices.keys()].sort()[[...devices.keys()].sort().indexOf(name) + 1];
   $("devices").insertBefore(ui.card, next ? devices.get(next).ui.card : null);
+  cardSizes.observe(ui.card);
   renderControls(device);
   return device;
 }
@@ -294,8 +304,10 @@ function blockedReason(device) {
 
 function renderState(device) {
   updateState(device);
-  const { badge, blocked, controls } = device.ui;
+  const { card, badge, blocked, controls } = device.ui;
   [badge.dataset.state, badge.textContent] = STATES[device.state];
+  card.dataset.state = badge.dataset.state;     // không online thì số liệu trên thẻ được làm mờ
+  renderSeen(device);
   const online = device.state === "online";
   blocked.hidden = online || !controls.hasChildNodes();
   blocked.textContent = online ? "" : `Không gửi được lệnh: ${blockedReason(device)}`;
@@ -309,18 +321,40 @@ function renderPresence() {
   updateState(gateway);
   if (gateway.state !== before || gateway.status === undefined) renderSystem();
   for (const device of devices.values()) renderState(device);
+  renderSummary();
 }
 
-const formatNumber = (v) => String(Number(v.toPrecision(7)));
+function renderSummary() {
+  const states = [...devices.values()].map((device) => device.state);
+  const text = Object.keys(STATES).map((state) => [states.filter((s) => s === state).length, STATES[state]])
+    .filter(([count]) => count).map(([count, [color, label]]) => [`${count} ${label}`, color]);
+  const key = text.join();
+  if ($("summary").dataset.key === key) return;    // vùng role=status: chỉ đổi khi có thay đổi thật
+  $("summary").dataset.key = key;
+  $("summary").replaceChildren(...text.flatMap(([label, color]) => {
+    const badge = el("span", { className: "state", textContent: label });
+    badge.dataset.state = color;
+    return [badge, " "];
+  }));
+}
+
+function renderSeen({ ui, seen, state }) {
+  let text = state === "online" ? "Đang hoạt động, không gửi số liệu" : "Chưa nhận được tin nào";
+  if (seen) {
+    const time = Date.parse(seen.ts);
+    const age = Math.max(0, (Date.now() - time) / 1000);
+    text = Number.isNaN(time) ? "Không rõ thời điểm" : `Tin cuối ${new Date(time).toLocaleString("vi-VN", { hour12: false })}`;
+    if (state !== "online" && !Number.isNaN(time)) text += ` (${formatAge(age)} trước)`;
+    if (seen.port) text += `, cổng ${seen.port}`;
+  }
+  if (ui.seen.textContent !== text) ui.seen.textContent = text;
+}
+
 const formatTime = (t) => new Date(t * 1000).toLocaleTimeString("vi-VN", { hour12: false });
 
 function renderData(device) {
-  const { ui, seen, series } = device;
-  const time = Date.parse(seen.ts);
-  ui.seen.textContent = [
-    Number.isNaN(time) ? "Không rõ thời điểm" : `Dữ liệu cuối ${new Date(time).toLocaleString("vi-VN", { hour12: false })}`,
-    seen.port && `cổng ${seen.port}`,
-  ].filter(Boolean).join(", ");
+  const { ui, series } = device;
+  renderSeen(device);
   ui.err.hidden = device.err === undefined;
   ui.err.textContent = `Lỗi: ${device.err}`;
   ui.lost.hidden = device.lost === 0;
@@ -341,40 +375,92 @@ function renderData(device) {
 function createChart(field) {
   const value = el("span", { className: "value" });
   const at = el("span", { className: "at" });
-  const box = el("div", { className: "chart", role: "img", ariaLabel: `Biểu đồ ${field}, 5 phút gần nhất` });
+  const range = el("p", { className: "range" });
+  // slider: trình đọc màn hình chuyển phím mũi tên cho trang và đọc aria-valuetext
+  const box = el("div", { className: "chart", role: "slider", tabIndex: 0, ariaLabel: `Biểu đồ ${field}, 5 phút gần nhất` });
   const node = el("div", { className: "field" },
-    el("div", { className: "field-head" }, el("span", { className: "name", textContent: field }), value, at), box);
+    el("div", { className: "field-head" }, el("span", { className: "name", textContent: field }), value, at), range, box);
   let plot, latest;
+  let digits = 0;
+  let pinned = null;        // thời điểm đang chọn bằng bàn phím
 
-  function readout() {      // rê chuột hoặc chạm vào biểu đồ: hiện giá trị tại điểm đó
+  const format = (v) => formatNumber(v, digits);
+  const pointText = (i) => `${format(plot.data[1][i])} lúc ${formatTime(plot.data[0][i])}`;
+
+  function readout() {      // rê chuột, chạm hoặc phím mũi tên: hiện giá trị tại điểm đó
     const i = plot.cursor.idx;
     const v = i == null ? null : plot.data[1][i];
-    value.textContent = formatNumber(v ?? latest);
+    value.textContent = format(v ?? latest);
     at.textContent = v == null ? "" : `lúc ${formatTime(plot.data[0][i])}`;
   }
+
+  function moveCursor() {
+    plot.setCursor(pinned === null ? { left: -10, top: -10 } : { left: plot.valToPos(pinned, "x"), top: 0 });
+  }
+
+  function describe(i, text) {
+    box.setAttribute("aria-valuemin", 0);
+    box.setAttribute("aria-valuemax", Math.max(plot.data[0].length - 1, 0));
+    box.setAttribute("aria-valuenow", i);
+    box.setAttribute("aria-valuetext", text);
+  }
+
+  box.addEventListener("keydown", (event) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1, PageDown: -10, PageUp: 10, Home: -Infinity, End: Infinity }[event.key];
+    const [times, values] = plot.data;
+    if (event.key === "Escape") {
+      pinned = null;
+      moveCursor();
+      return;
+    }
+    if (step === undefined || !times.length) return;
+    event.preventDefault();
+    const points = times.map((_, i) => i).filter((i) => values[i] !== null);
+    if (!points.length) return;
+    // chưa chọn điểm nào thì bắt đầu từ điểm mới nhất
+    const from = pinned === null ? points.length : points.findIndex((i) => times[i] >= pinned);
+    const i = points[Math.min(Math.max(from + step, 0), points.length - 1)];
+    pinned = times[i];
+    moveCursor();
+    describe(i, pointText(i));
+  });
+  box.addEventListener("blur", () => { pinned = null; moveCursor(); });
+
   const axis = { stroke: "#a3b1c6", grid: { stroke: "#334155", width: 1 }, ticks: { show: false }, font: "12px system-ui" };
+  const size = () => ({ width: box.clientWidth || 240, height: box.clientHeight || 120 });
   return {
     node,
     start() {
       plot = new uPlot({
-        width: box.clientWidth || 240,
-        height: 120,
+        ...size(),
         legend: { show: false },
+        padding: [8, 6, 0, 0],
         cursor: { y: false, drag: { setScale: false } },
         scales: { x: { range: (_, min, max) => [max - WINDOW_S, max] } },
         axes: [
           { ...axis, size: 24, space: 70, values: (_, ticks) => ticks.map((t) => formatTime(t).slice(0, 5)), incrs: [60, 120, 300] },
-          { ...axis, size: 52, space: 28 },
+          { ...axis, size: 42, space: 24 },
         ],
         series: [{}, { stroke: "#38bdf8", width: 1.5, spanGaps: true, points: { show: false } }],
         hooks: { setCursor: [() => latest !== undefined && readout()] },
       }, [[], []], box);
-      new ResizeObserver(() => box.clientWidth && plot.setSize({ width: box.clientWidth, height: 120 })).observe(box);
+      new ResizeObserver(() => box.clientWidth && plot.setSize(size())).observe(box);
     },
     update(v, data) {
       latest = v;
+      digits = Math.max(digits, decimals(v));
       plot.setData(data);
+      if (pinned !== null) {
+        if (pinned < data[0][0]) pinned = data[0][0];   // điểm đang chọn đã trôi khỏi cửa sổ 5 phút
+        moveCursor();
+      }
       readout();
+      const values = data[1].filter((x) => x !== null);
+      if (!values.length) return;
+      const low = format(values.reduce((a, b) => Math.min(a, b))), high = format(values.reduce((a, b) => Math.max(a, b)));
+      range.textContent = `thấp ${low}, cao ${high}`;
+      // đang focus thì không đổi, tránh trình đọc màn hình đọc liên tục
+      if (document.activeElement !== box) describe(data[0].length - 1, `mới nhất ${format(v)}, thấp nhất ${low}, cao nhất ${high}`);
     },
   };
 }
@@ -390,43 +476,91 @@ function renderControls(device) {
 
 let nextId = 0;
 
-function createCommand(device, cmd, params) {
-  const inputs = Object.entries(params).map(([name, rule]) => {
-    const id = `p${nextId++}`;
-    const input = el("input", { id, type: rule.type === "int" ? "number" : "text", autocomplete: "off" });
-    if (rule.type === "int") {
-      input.step = 1;
-      if (rule.min !== undefined) input.min = rule.min;
-      if (rule.max !== undefined) input.max = rule.max;
-      input.value = rule.min ?? 0;
-    }
-    const error = el("span", { id: `${id}-error`, className: "error", hidden: true });
-    input.setAttribute("aria-describedby", `${id}-hint ${id}-error`);
-    const check = () => {
-      // ô number trả chuỗi rỗng khi chữ gõ vào không phải số
-      const result = checkParam(input.value, rule);
-      error.hidden = !result.error;
-      error.textContent = result.error ?? "";
-      input.setAttribute("aria-invalid", String(Boolean(result.error)));
-      return result;
-    };
-    input.addEventListener("input", check);
-    const node = el("div", {}, el("label", { htmlFor: id, textContent: name }), input,
-      el("span", { id: `${id}-hint`, className: "hint", textContent: describeRule(rule) }), error);
-    return { name, input, check, node };
-  });
+/** Ô nhập của một tham số: {name, node, input, check}. check() trả {value} hoặc {error}. */
+function createParam(name, rule) {
+  const id = `p${nextId++}`;
+  if (isBinary(rule)) {
+    const radios = [rule.min, rule.max].map((value, i) => el("input", { type: "radio", name: id, value, checked: i === 0 }));
+    const node = el("fieldset", {}, el("legend", { textContent: name }), el("div", { className: "choices" },
+      ...radios.map((radio) => el("label", {}, radio, el("span", { textContent: radio.value })))));
+    return { name, node, input: radios[0], check: () => ({ value: Number(radios.find((radio) => radio.checked).value) }) };
+  }
+  const input = el("input", { id, type: rule.type === "int" ? "number" : "text", autocomplete: "off" });
+  if (rule.type === "int") {
+    input.step = 1;
+    if (rule.min !== undefined) input.min = rule.min;
+    if (rule.max !== undefined) input.max = rule.max;
+    input.value = rule.min ?? 0;
+  }
+  const error = el("span", { id: `${id}-error`, className: "error", hidden: true });
+  input.setAttribute("aria-describedby", `${id}-hint ${id}-error`);
+  const check = () => {
+    // ô number trả chuỗi rỗng khi chữ gõ vào không phải số
+    const result = checkParam(input.value, rule);
+    error.hidden = !result.error;
+    error.textContent = result.error ?? "";
+    input.setAttribute("aria-invalid", String(Boolean(result.error)));
+    return result;
+  };
+  input.addEventListener("input", check);
+  const node = el("div", {}, el("label", { htmlFor: id, textContent: name }), input,
+    el("span", { id: `${id}-hint`, className: "hint", textContent: describeRule(rule) }), error);
+  return { name, node, input, check };
+}
 
-  const button = el("button", { type: "submit", textContent: inputs.length ? "Gửi" : cmd });
-  button.dataset.cmd = cmd;
+function createCommand(device, cmd, params) {
+  const entries = Object.entries(params);
   const result = el("span", { className: "result", role: "status" });
+  const show = (state, text) => { result.dataset.state = state; result.textContent = text; };
+  const createButton = (props) => {
+    const button = el("button", { type: "submit", ...props });
+    button.dataset.cmd = cmd;
+    return button;
+  };
+
+  function send(values, prefix = "") {
+    renderState(device);        // tính lại ngay lúc gửi, không đợi nhịp cập nhật
+    if (device.state !== "online" || device.pending.has(cmd)) return;   // Enter vẫn có thể gọi tới đây
+    const payload = JSON.stringify({ dev: device.name, cmd, ...values });
+    const finish = (state, text) => {
+      clearTimeout(timer);
+      device.pending.delete(cmd);
+      show(state, text && prefix + text);
+      renderState(device);
+    };
+    const timer = setTimeout(() => {
+      finish("bad", "Không nhận được xác nhận");
+      log(`${device.name}: không nhận được xác nhận lệnh ${cmd}`, true);
+    }, ACK_TIMEOUT_MS);
+    device.pending.set(cmd, finish);
+    show("wait", `${prefix}Đang chờ xác nhận`);
+    renderState(device);
+    log(`Đã gửi ${payload}`);
+    publish(payload);
+  }
+
   const form = el("form", { className: "command", noValidate: true, ariaLabel: `Lệnh ${cmd} của ${device.name}` });
+
+  if (entries.length === 1 && isBinary(entries[0][1])) {      // bật/tắt: bấm là gửi
+    const [name, rule] = entries[0];
+    form.append(el("h4", { textContent: cmd }), el("div", { className: "send" },
+      el("span", { className: "hint", textContent: name }),
+      ...[rule.min, rule.max].map((value) => createButton({ value, textContent: value, ariaLabel: `Gửi ${cmd}, ${name} bằng ${value}` })),
+      result));
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const value = Number(event.submitter.value);
+      send({ [name]: value }, `${name} = ${value}: `);
+    });
+    return form;
+  }
+
+  const inputs = entries.map(([name, rule]) => createParam(name, rule));
   if (inputs.length) {
-    button.ariaLabel = `Gửi lệnh ${cmd}`;
     form.append(el("h4", { textContent: cmd }), el("div", { className: "params" }, ...inputs.map((i) => i.node)));
   }
-  form.append(el("div", { className: "send" }, button, result));
-
-  const show = (state, text) => { result.dataset.state = state; result.textContent = text; };
+  form.append(el("div", { className: "send" },
+    createButton(inputs.length ? { textContent: "Gửi", ariaLabel: `Gửi lệnh ${cmd}` } : { textContent: cmd }), result));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const checked = inputs.map((i) => ({ ...i, ...i.check() }));
@@ -436,25 +570,7 @@ function createCommand(device, cmd, params) {
       invalid.input.focus();
       return;
     }
-    renderState(device);        // tính lại ngay lúc gửi, không đợi nhịp cập nhật
-    if (device.state !== "online" || device.pending.has(cmd)) return;   // Enter vẫn có thể gọi tới đây
-
-    const payload = JSON.stringify({ dev: device.name, cmd, ...Object.fromEntries(checked.map((i) => [i.name, i.value])) });
-    const finish = (state, text) => {
-      clearTimeout(timer);
-      device.pending.delete(cmd);
-      show(state, text);
-      renderState(device);
-    };
-    const timer = setTimeout(() => {
-      finish("bad", "Không nhận được xác nhận");
-      log(`${device.name}: không nhận được xác nhận lệnh ${cmd}`, true);
-    }, ACK_TIMEOUT_MS);
-    device.pending.set(cmd, finish);
-    show("wait", "Đang chờ xác nhận");
-    renderState(device);
-    log(`Đã gửi ${payload}`);
-    publish(payload);
+    send(Object.fromEntries(checked.map((i) => [i.name, i.value])));
   });
   return form;
 }

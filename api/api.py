@@ -13,6 +13,7 @@ MQTT_HOST = os.getenv("MQTT_HOST", "mosquitto")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 TOPIC_CLOUD = os.getenv("TOPIC_CLOUD", "cloud/cmd")
 GATEWAY = "gateway"
+APP_VERSION = os.getenv("APP_VERSION", "dev")
 
 TYPES = {"int": int, "str": str}
 LIMITS = {"int": {"min": int, "max": int}, "str": {"max_len": int, "ascii": bool}}
@@ -116,6 +117,7 @@ def on_message(client, userdata, msg):
     forward(c, "cloud")
 
 
+log(f"api phiên bản {APP_VERSION}")
 mqttc = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="api")
 mqttc.on_connect = on_connect
 mqttc.on_message = on_message
@@ -127,7 +129,7 @@ app = FastAPI(title="Edge API")
 
 @app.get("/health")
 def health():
-    return {"mqtt_connected": mqttc.is_connected()}
+    return {"version": APP_VERSION, "mqtt_connected": mqttc.is_connected()}
 
 
 @app.get("/devices")

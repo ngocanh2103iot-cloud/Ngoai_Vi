@@ -72,6 +72,10 @@ def test_http(sent):
     assert http.post("/cmd", json={"dev": "esp-dht", **ok}).status_code == 409
 
 
+def test_health_has_version():
+    assert http.get("/health").json() == {"version": api.APP_VERSION, "mqtt_connected": False}
+
+
 def test_cloud(sent, capsys):
     def cloud(payload):
         api.on_message(None, None, SimpleNamespace(topic="cloud/cmd", payload=payload))

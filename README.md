@@ -24,9 +24,12 @@ Cần có `mosquitto/bridge.conf` (chứa mật khẩu, không nằm trong git).
 Cấu hình máy trước (mục dưới), rồi:
 
 ```bash
-docker compose up -d --build
+docker compose pull && docker compose up -d --no-build   # thiết bị: chỉ kéo image, không cần build
+docker compose up -d --build                             # máy dev: build từ source
+
 docker compose logs -f reader
 curl localhost:8000/devices
+curl localhost:8000/health                               # có phiên bản đang chạy
 ```
 
 ## Cấu hình máy
@@ -52,6 +55,35 @@ reader mở mọi cổng USB serial.
 Đặt các biến trong `.env`, mẫu cho cả hai loại máy ở [`.env.example`](.env.example). `.env` không nằm
 trong git.
 
+## Phát hành phiên bản
+
+Chạy trên máy dev, không chạy trên thiết bị:
+
+```bash
+docker login
+./scripts/release.sh 2.3
+```
+
+Script build `reader`, `logger`, `api` cho amd64 và arm64 rồi đẩy lên Docker Hub
+(`glitchyspider4662/ngoaivi-<service>`) dưới cùng một số phiên bản. Mỗi lần phát hành dùng số mới: đẩy lại
+số cũ sẽ ghi đè image và làm mất bản để quay lại.
+
+## Cập nhật / quay lại phiên bản trên thiết bị
+
+Thiết bị không cần build, chỉ kéo image. `TAG` trong `.env` quyết định phiên bản của cả hệ thống trên máy đó.
+
+```bash
+nano .env                                # đặt TAG=<phiên bản>
+docker compose pull
+docker compose up -d --no-build
+curl localhost:8000/health               # kiểm tra "version"
+```
+
+- Quay lại bản cũ: đặt `TAG` về số cũ rồi chạy đúng các lệnh trên.
+- Chỉ dùng được số phiên bản có đủ cả ba image. Các bản phát hành trước khi có `scripts/release.sh` chỉ có
+  image `reader`.
+- Nếu `docker-compose.yml` cũng thay đổi giữa hai phiên bản thì `git pull` trước khi `docker compose pull`.
+
 ## Nâng cấp từ 1.x (breaking changes)
 
 - Topic số liệu `sensor/data` → `sensor/<dev>`. Bridge `sensor/#` không cần sửa, nhưng rule hay
@@ -60,7 +92,8 @@ trong git.
 - Lệnh qua `POST /cmd` và `cloud/cmd` phải có `dev`, và đúng kiểu (`"1"` không còn được nhận thay `1`).
 - Firmware phải gửi `dev` trong mọi dòng.
 - Reader bỏ `SERIAL_PORT`, `TOPIC_DATA`, `TOPIC_CMD` và tham số dòng lệnh; không còn cần `/dev/ttyESP`.
-- `READER_TAG` mặc định là `2.3`. Nếu trên Pi đang đặt tag cũ hơn (trong `.env` hoặc shell) thì phải đổi:
+- Biến chọn phiên bản đổi tên thành `TAG` (mặc định `2.3`), dùng chung cho reader, logger và api. Tên cũ
+  không còn tác dụng, phải sửa trong `.env`. Đừng đặt `TAG` về bản quá cũ:
   image 1.x không hiểu cấu hình compose mới, image 2.0 không kiểm tra nhóm `esp`,
   image 2.2 trở về trước đẩy heartbeat lên `sensor/<dev>`.
 - `api/commands.yaml` khai lệnh theo từng thiết bị; cấu trúc cũ không còn được nhận.

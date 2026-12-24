@@ -9,11 +9,11 @@ services:
   restart: unless-stopped
 
  reader:
-  image: glitchyspider4662/ngoaivi-reader:${READER_TAG:-2.3}
+  image: glitchyspider4662/ngoaivi-reader:${TAG:-2.3}
   build:
    context: ./reader
    args:
-    APP_VERSION: ${READER_TAG:-2.3}
+    APP_VERSION: ${TAG:-2.3}
   device_cgroup_rules: ['c 188:* rmw', 'c 166:* rmw']   # 188 = ttyUSB, 166 = ttyACM
   group_add: ["${ESP_GID:-2000}"]                       # nhóm esp trên host
   environment:
@@ -28,7 +28,11 @@ services:
   restart: unless-stopped
  
  logger:
-  build: ./logger
+  image: glitchyspider4662/ngoaivi-logger:${TAG:-2.3}
+  build:
+   context: ./logger
+   args:
+    APP_VERSION: ${TAG:-2.3}
   environment:
    - MQTT_HOST=mosquitto
   volumes:
@@ -38,7 +42,11 @@ services:
   restart: unless-stopped
 
  api:
-  build: ./api
+  image: glitchyspider4662/ngoaivi-api:${TAG:-2.3}
+  build:
+   context: ./api
+   args:
+    APP_VERSION: ${TAG:-2.3}
   environment:
    - MQTT_HOST=mosquitto
   ports: ["8000:8000"]

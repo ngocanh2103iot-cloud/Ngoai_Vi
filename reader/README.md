@@ -89,13 +89,10 @@ với compose phải:
 
 Thử cả stack: xem [README gốc](../README.md#kiểm-thử-không-cần-phần-cứng).
 
-## Phát hành 2.3
+## Phát hành
 
-```bash
-docker buildx build --platform linux/amd64,linux/arm64 \
-  --build-arg APP_VERSION=2.3 \
-  -t glitchyspider4662/ngoaivi-reader:2.3 --push ./reader
-```
+Reader, logger và api phát hành chung một phiên bản: xem
+[README gốc](../README.md#phát-hành-phiên-bản).
 
 ## Quyết định thiết kế
 

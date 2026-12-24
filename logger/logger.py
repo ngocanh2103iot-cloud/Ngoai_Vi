@@ -42,6 +42,7 @@ def on_message(client, userdata, msg):
 
 
 if __name__ == "__main__":
+    log(f"logger phiên bản {os.getenv('APP_VERSION', 'dev')}")
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="logger")
     client.on_connect = on_connect
     client.on_message = on_message

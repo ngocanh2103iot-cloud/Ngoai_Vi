@@ -1,0 +1,48 @@
+name: Đồng bộ nhánh deploy
+
+# Nhánh deploy có lịch sử riêng, chỉ chứa file máy Edge cần. Workflow chép các file đó từ main sang,
+# không merge và không force push. .gitignore của deploy là bản riêng nên không chép.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-branch
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      # docker-compose.yml cần thêm file nào trong repo thì thêm vào đây
+      FILES: >-
+        .env.example
+        api/commands.yaml
+        docker-compose.yml
+        mosquitto/bridge.conf.example
+        mosquitto/mosquitto.conf
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Chép file từ main sang deploy
+        run: |
+          source="$(git rev-parse HEAD)"
+          # commit đứng tên người vừa commit lên main
+          git config user.name "$(git log -1 --format=%an)"
+          git config user.email "$(git log -1 --format=%ae)"
+          git fetch --depth=1 origin deploy
+          git checkout -B deploy FETCH_HEAD
+          git checkout "$source" -- $FILES
+          if git diff --cached --quiet; then
+            echo "deploy đã giống main, không có gì để đẩy"
+            exit 0
+          fi
+          git diff --cached --stat
+          git commit -m "deploy: đồng bộ từ main ${source:0:7}"
+          git push origin deploy

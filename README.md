@@ -66,7 +66,7 @@ Chạy trên máy dev, không chạy trên thiết bị:
 
 ```bash
 docker login
-./scripts/release.sh 2.3
+./scripts/release.sh 2.6
 ```
 
 Script build `reader`, `logger`, `api` cho amd64, arm64 và arm/v7 rồi đẩy lên Docker Hub
@@ -137,7 +137,7 @@ Cấu hình nhóm `esp`, udev và `.env` giống Pi (mục [Cấu hình máy](#c
 - Lệnh qua `POST /cmd` và `cloud/cmd` phải có `dev`, và đúng kiểu (`"1"` không còn được nhận thay `1`).
 - Firmware phải gửi `dev` trong mọi dòng.
 - Reader bỏ `SERIAL_PORT`, `TOPIC_DATA`, `TOPIC_CMD` và tham số dòng lệnh; không còn cần `/dev/ttyESP`.
-- Biến chọn phiên bản đổi tên thành `TAG` (mặc định `2.3`), dùng chung cho reader, logger và api. Tên cũ
+- Biến chọn phiên bản đổi tên thành `TAG` (mặc định `2.6`), dùng chung cho reader, logger và api. Tên cũ
   không còn tác dụng, phải sửa trong `.env`. Đừng đặt `TAG` về bản quá cũ:
   image 1.x không hiểu cấu hình compose mới, image 2.0 không kiểm tra nhóm `esp`,
   image 2.2 trở về trước đẩy heartbeat lên `sensor/<dev>`.

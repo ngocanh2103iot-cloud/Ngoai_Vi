@@ -6,7 +6,7 @@ Nhận lệnh từ HTTP và từ Cloud (`cloud/cmd`), kiểm tra bằng cùng m�
 |---|---|
 | `POST /cmd` | `{"dev":"esp-dht","cmd":"led","value":1}` → 200; lệnh sai 422; thiết bị offline 409 |
 | `GET /devices` | `[{"dev":"esp-dht","status":"online"}]` |
-| `GET /health` | `{"version":"2.3","mqtt_connected":true}` |
+| `GET /health` | `{"version":"2.6","mqtt_connected":true}` |
 
 Lệnh sai hoặc thiết bị offline từ Cloud thì ghi log `TỪ CHỐI`. Trả 200 nghĩa là lệnh đã đưa cho broker;
 ESP đã thực hiện hay chưa thì xem `ack/<dev>`.

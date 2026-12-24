@@ -4,6 +4,20 @@ export const WINDOW_S = 300;       // biểu đồ 5 phút
 // shortcut: tối đa 5 điểm/giây (1500 điểm/5 phút), đỉnh ngắn hơn 200 ms có thể không lên biểu đồ;
 // cần xem tín hiệu nhanh hơn thì đổi sang gộp min/max theo ô thời gian
 export const MIN_STEP_S = 0.2;
+export const STALE_S = 60;         // quá ngần này giây không có tin mới thì coi là mất liên lạc
+
+/**
+ * Trạng thái của thiết bị hoặc gateway: "online" | "waiting" | "lost" | "offline" | "unknown".
+ * status: payload status/<dev> gần nhất, kể cả tin retain; freshAt: lúc nhận tin mới gần nhất (null = chưa có);
+ * connectedAt: lúc trang nối được broker. Mọi mốc tính bằng giây trên cùng một đồng hồ.
+ */
+export function presence({ status, freshAt }, connectedAt, now) {
+  if (status === "offline") return "offline";
+  if (freshAt !== null && now - freshAt <= STALE_S) return "online";
+  if (status !== "online" && freshAt === null) return "unknown";
+  // tin retain "online" có thể đã cũ: cho reader một khoảng để gửi lại
+  return status === "online" && now - connectedAt <= STALE_S ? "waiting" : "lost";
+}
 
 /** Kiểm tra giá trị nhập (chuỗi) theo quy tắc của meta/commands. Trả {value} hoặc {error}. */
 export function checkParam(text, rule) {

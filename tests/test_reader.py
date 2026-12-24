@@ -202,3 +202,31 @@ def test_reconnect_republishes_real_status(published, monkeypatch):
     reader.on_connect(reader.mqttc, None, None, 0, None)
     assert published == [("status/gateway", "online", True), ("status/esp-a", "online", True),
                          ("status/esp-b", "offline", True)]
+
+
+def test_status_refreshed_periodically(published, monkeypatch):
+    a, b = reader.Link(U0), reader.Link(U1)
+    a.handle_line('{"dev":"esp-a","hb":1}')
+    b.handle_line('{"dev":"esp-b","hb":1}')
+    reader.set_online(b, False)
+    published.clear()
+    clock, sent_at = [1000.0], []
+
+    def sleep(seconds):
+        sent_at.extend(clock[0] - 1000 for p in published if p[0] == "status/gateway")
+        assert all(p in [("status/gateway", "online", True), ("status/esp-a", "online", True)]
+                   for p in published)   # không có esp-b (offline), không có sensor/
+        assert len(published) in (0, 2)
+        published.clear()
+        clock[0] += seconds
+        if clock[0] > 1065:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(reader, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    monkeypatch.setattr(reader, "scan", lambda links, skipped: None)
+    monkeypatch.setattr(reader.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(reader, "MQTT_HOST", "")
+    assert reader.STATUS_REFRESH_S == 20
+    with pytest.raises(KeyboardInterrupt):
+        reader.main()
+    assert sent_at == [20, 40, 60]
+    assert published == [("status/gateway", "offline", True)]   # chỉ còn tin báo tắt

@@ -11,7 +11,7 @@ cd web && python3 -m http.server 8080
 ```
 
 - <http://localhost:8080/?demo=1>: dữ liệu giả lập, không cần broker. Ở `demo-lcd`, lệnh `text` với giá trị `err`
-  cho ack lỗi, `timeout` cho trường hợp không có xác nhận.
+  cho ack lỗi, `timeout` cho trường hợp không có xác nhận. `demo-oled` ở trạng thái đang chờ, sau 10 giây thành mất liên lạc.
 - <http://localhost:8080/>: kết nối thật. Mở *Cài đặt kết nối*, điền `wss://<địa chỉ broker>:8084/mqtt`, tên
   đăng nhập và mật khẩu.
 
@@ -21,6 +21,23 @@ Có thể điền sẵn `MQTT_URL` và `USERNAME` trong [`config.js`](config.js)
 commit và công khai.
 
 Kiểm tra phần xử lý dữ liệu: `node --test tests/test_web.mjs` (chạy ở thư mục gốc của repo).
+
+## Trạng thái thiết bị
+
+| Trạng thái | Khi nào |
+|---|---|
+| online | có tin mới (`status/<dev>` = `online` hoặc `sensor/<dev>`) trong 60 giây gần nhất |
+| đang chờ | mới chỉ có tin `online` cũ lưu trên broker, trang kết nối chưa quá 60 giây |
+| mất liên lạc | quá 60 giây không có tin mới, thường do máy Edge mất mạng hoặc mất điện |
+| offline | reader báo `offline` cho thiết bị, hoặc `status/gateway` là `offline` |
+| không rõ | trang chưa kết nối broker, hoặc chưa có trạng thái nào của thiết bị |
+
+Chỉ gửi được lệnh khi thiết bị online; các trường hợp khác nút bị khóa và có ghi lý do. Gateway dùng cùng quy tắc,
+chỉ tính tin `status/gateway`.
+
+Reader từ bản 2.6 gửi lại `online` mỗi 20 giây nên ngưỡng 60 giây chịu được mất hai nhịp. Ngưỡng là `STALE_S`
+trong [`logic.js`](logic.js). **Reader cũ hơn 2.6** không gửi lại: thiết bị không có số liệu định kỳ (như LCD) và
+gateway sẽ bị báo mất liên lạc sau 60 giây, nên cập nhật reader trước khi đưa bản web này lên.
 
 ## Đưa lên GitHub Pages
 
@@ -70,7 +87,7 @@ Tạo user EMQX riêng cho trang web. **Không dùng tài khoản của bridge.*
 ## Giới hạn
 
 - Biểu đồ chỉ có dữ liệu từ lúc mở trang, giữ 5 phút, tối đa 5 điểm mỗi giây cho một thiết bị.
-- Edge mất mạng thì `status/<dev>` trên Cloud có thể còn là `online` cũ; lúc đó lệnh sẽ báo không nhận được xác nhận.
+- Edge mất mạng thì trang vẫn hiện `online` cho đến khi quá 60 giây không có tin mới.
 
 ## Thư viện
 

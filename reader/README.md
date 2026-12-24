@@ -13,9 +13,10 @@ ESP với MQTT. Giao thức và topic: [docs/protocol.md](../docs/protocol.md).
 | `REQUIRE_ESP_GROUP` | `true` | `false` = mở mọi cổng quét được, không kiểm tra nhóm |
 | `SCAN_INTERVAL` | `2` | giây |
 | `OFFLINE_TIMEOUT` | `15` | giây không có dòng hợp lệ thì báo `offline` |
+| `STATUS_REFRESH_S` | `20` | giây giữa hai lần gửi lại `online`; không cần khai báo |
 | `BAUD` | `115200` | chung cho mọi cổng |
 | `MQTT_HOST`, `MQTT_PORT` | rỗng, `1883` | host rỗng = chỉ in ra màn hình |
-| `APP_VERSION` | `2.3` | đặt lúc build, in khi khởi động |
+| `APP_VERSION` | `2.6` | đặt lúc build, in khi khởi động |
 
 ## Dockerfile
 
@@ -100,6 +101,8 @@ Reader, logger và api phát hành chung một phiên bản: xem
   thì mở lại. ESP lỗi chỉ ảnh hưởng thread của nó.
 - Khi nối lại broker, reader gửi lại `online` cho thiết bị đang cắm và sửa thành `offline` những tin
   `online` cũ của thiết bị không còn cắm.
+- Mỗi `STATUS_REFRESH_S` giây gửi lại `online` cho gateway và thiết bị đang online, để phía Cloud phân biệt
+  được máy còn nối với tin retain cũ của máy đã rớt mạng.
 - `docker stop` báo `offline` cho mọi thiết bị trước khi thoát. Nếu reader chết đột ngột, Last Will chỉ
   đổi `status/gateway`; `api` dựa vào đó để coi mọi thiết bị là offline.
 - Tên `unknown-*` và `*-dup-*` chứa tên cổng viết hoa (`ttyUSB0`) nên `api` không nhận lệnh cho chúng:

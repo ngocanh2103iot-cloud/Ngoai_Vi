@@ -90,7 +90,7 @@ main > section { min-width: 0; }
 .state { white-space: nowrap; font-size: .875rem; font-weight: 600; color: var(--muted); }
 [data-state="ok"] > strong, .state[data-state="ok"], .result[data-state="ok"] { color: var(--ok); }
 [data-state="bad"] > strong, .state[data-state="bad"], .result[data-state="bad"] { color: var(--bad); }
-[data-state="wait"] > strong, .result[data-state="wait"] { color: var(--wait); }
+[data-state="wait"] > strong, .state[data-state="wait"], .result[data-state="wait"] { color: var(--wait); }
 
 .chips { display: flex; flex-wrap: wrap; gap: .5rem; }
 .chips li:not(.empty) { display: flex; flex-wrap: wrap; gap: 0 .75rem; padding: .375rem .75rem; border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
@@ -99,6 +99,7 @@ main > section { min-width: 0; }
 .device { min-width: 0; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .device-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 1rem; }
 .device .err { color: var(--bad); font-size: .9375rem; }
+.device .blocked { margin-top: .75rem; color: var(--wait); font-size: .875rem; }
 .device .lost { color: var(--wait); font-size: .875rem; }
 
 .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 1rem; }

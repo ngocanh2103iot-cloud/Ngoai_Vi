@@ -1,5 +1,5 @@
 import * as config from "./config.js";
-import { checkParam, describeRule, lostBetween, numericFields, parseMeta, Series, WINDOW_S } from "./logic.js";
+import { checkParam, describeRule, lostBetween, numericFields, parseMeta, presence, Series, STALE_S, WINDOW_S } from "./logic.js";
 
 const { mqtt, uPlot } = window;
 const DEMO = new URLSearchParams(location.search).get("demo") === "1";
@@ -14,6 +14,14 @@ const REASONS = {   // mã lý do MQTT 5
   135: "tài khoản không được phép kết nối",
   137: "broker đang quá tải",
   142: "phiên bị thay thế vì có kết nối khác trùng Client ID (Session taken over, mã 142)",
+};
+
+const STATES = {   // trạng thái → [màu, chữ]
+  online: ["ok", "online"],
+  waiting: ["wait", "đang chờ"],
+  lost: ["bad", "mất liên lạc"],
+  offline: ["bad", "offline"],
+  unknown: ["", "không rõ"],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -39,6 +47,7 @@ function log(text, bad = false) {
 
 let client = null;
 let connected = false;
+let connectedAt = 0;
 let publish = null;    // (payload) → gửi vào cloud/cmd
 
 function showConnection(state, text, reason = "") {
@@ -46,10 +55,11 @@ function showConnection(state, text, reason = "") {
   $("conn-state").textContent = text;
   $("conn-reason").textContent = reason;
   connected = state === "ok";
-  for (const device of devices.values()) {
-    if (connected) device.lastSeq = null;   // tin lỡ trong lúc trang mất kết nối không phải do thiết bị
-    renderState(device);
+  if (connected) {
+    connectedAt = now();
+    for (const device of devices.values()) device.lastSeq = null;   // tin lỡ lúc trang mất kết nối không phải do thiết bị
   }
+  renderPresence();
 }
 
 function loadSettings() {
@@ -127,22 +137,26 @@ function connect({ url, username, password }) {
     showConnection("wait", "Đang kết nối lại", reason && `lần trước: ${reason}`);
     reason = "";
   });
-  on("message", (topic, payload) => onMessage(topic, payload.toString()));
+  on("message", (topic, payload, packet) => onMessage(topic, payload.toString(), packet.retain));
   publish = (payload) => c.publish("cloud/cmd", payload, { qos: 0 });   // QoS 0: lệnh không bị gửi lại muộn
 }
 
 /* ---------- tin nhắn ---------- */
 
 const devices = new Map();
-const system = new Map();     // "gateway" | "edge/<máy>" → payload
+const gateway = { name: "Gateway (reader)", status: undefined, freshAt: null, state: "unknown" };
+const edges = new Map();      // tên máy → payload của status/edge/<máy>
 let commands = null;
 let metaText = null;
 
-function onMessage(topic, text) {
+const now = () => performance.now() / 1000;
+
+/** retained: tin cũ broker lưu lại, gửi ngay sau khi subscribe; không chứng tỏ thiết bị còn sống. */
+function onMessage(topic, text, retained) {
   const slash = topic.indexOf("/");
   const kind = topic.slice(0, slash), name = topic.slice(slash + 1);
   if (topic === "meta/commands") return onMeta(text);
-  if (kind === "status") return onStatus(name, text);
+  if (kind === "status") return onStatus(name, text, retained);
   let data;
   try { data = JSON.parse(text); } catch { return; }
   if (typeof data !== "object" || data === null) return;
@@ -150,23 +164,27 @@ function onMessage(topic, text) {
   device.seen = { ts: data.ts, port: data.port };
   device.dirty = true;
   if (kind === "ack") onAck(device, data);
-  else if (kind === "sensor") onSensor(device, data);
+  else if (kind === "sensor") {
+    onSensor(device, data);
+    if (!retained) device.freshAt = now();
+    renderState(device);
+  }
 }
 
-function onStatus(name, text) {
-  if (name === "gateway" || name.startsWith("edge/")) {
-    if (system.get(name) === text) return;
-    if (text === "") system.delete(name); else system.set(name, text);   // payload rỗng = xóa tin retain
-    log(`${systemLabel(name)}: ${systemState(name, text)[1]}`, systemState(name, text)[0] === "bad");
+function onStatus(name, text, retained) {
+  if (name.startsWith("edge/")) {
+    const edge = name.slice(5);
+    if (edges.get(edge) === text) return;
+    if (text === "") edges.delete(edge); else edges.set(edge, text);   // payload rỗng = xóa tin retain
+    log(`Edge ${edge}: ${edgeState(text)[1]}`, edgeState(text)[0] === "bad");
     renderSystem();
-    for (const device of devices.values()) renderState(device);
     return;
   }
-  const device = getDevice(name);
-  if (device.status === text) return;
-  device.status = text;
-  log(`${name}: ${text || "không còn trạng thái"}`, text === "offline");
-  renderState(device);
+  const target = name === "gateway" ? gateway : getDevice(name);
+  target.status = text || undefined;
+  if (!text) target.freshAt = null;
+  else if (text === "online" && !retained) target.freshAt = now();
+  renderPresence();
 }
 
 function onSensor(device, data) {
@@ -205,21 +223,19 @@ function onMeta(text) {
 
 /* ---------- hệ thống ---------- */
 
-const systemLabel = (name) => (name === "gateway" ? "Gateway (reader)" : `Edge ${name.slice(5)}`);
-
-function systemState(name, text) {
-  if (name === "gateway") return [text === "online" ? "ok" : "bad", text || "không rõ"];
+function edgeState(text) {
   if (text === "1") return ["ok", "đã nối Cloud"];
   if (text === "0") return ["bad", "mất kết nối Cloud"];
   return ["", text || "không rõ"];
 }
 
 function renderSystem() {
-  const items = [...system].sort(([a], [b]) => a.localeCompare(b)).map(([name, text]) => {
-    const [state, label] = systemState(name, text);
+  const rows = [...edges].sort(([a], [b]) => a.localeCompare(b)).map(([name, text]) => [`Edge ${name}`, edgeState(text)]);
+  if (gateway.status !== undefined) rows.unshift([gateway.name, STATES[gateway.state]]);
+  const items = rows.map(([name, [state, label]]) => {
     const badge = el("span", { className: "state", textContent: label });
     badge.dataset.state = state;
-    return el("li", {}, el("span", { textContent: systemLabel(name) }), badge);
+    return el("li", {}, el("span", { textContent: name }), badge);
   });
   $("system").replaceChildren(...(items.length ? items : [el("li", { className: "empty", textContent: "Chưa nhận được trạng thái" })]));
 }
@@ -235,13 +251,14 @@ function getDevice(name) {
     err: el("p", { className: "err", hidden: true }),
     lost: el("p", { className: "lost", hidden: true }),
     fields: el("div", { className: "fields" }),
+    blocked: el("p", { className: "blocked", hidden: true }),
     controls: el("div"),
   };
   ui.card = el("article", { className: "device" },
     el("div", { className: "device-head" }, el("h3", { textContent: name }), ui.badge),
-    ui.seen, ui.err, ui.lost, ui.fields, ui.controls);
+    ui.seen, ui.err, ui.lost, ui.fields, ui.blocked, ui.controls);
   device = {
-    name, ui, status: undefined, seen: null, err: undefined, dirty: false,
+    name, ui, status: undefined, freshAt: null, state: "unknown", seen: null, err: undefined, dirty: false,
     lastSeq: null, lost: 0, latest: new Map(), series: new Series(), charts: new Map(),
     pending: new Map(),     // tên lệnh → hàm kết thúc chờ
   };
@@ -253,18 +270,45 @@ function getDevice(name) {
   return device;
 }
 
-// giống api: gateway không online thì status của thiết bị có thể đã cũ
-const isOnline = (device) => connected && device.status === "online" && system.get("gateway") === "online";
+/** Tính lại trạng thái của thiết bị hoặc gateway, ghi nhật ký khi đổi. */
+function updateState(target) {
+  target.state = connected ? presence(target, connectedAt, now()) : "unknown";
+  // reader đã tắt thì status của thiết bị không còn được cập nhật (docs/protocol.md)
+  if (target !== gateway && target.state !== "unknown" && gateway.state === "offline") target.state = "offline";
+  if (target.state === "unknown" || target.state === target.loggedState) return;
+  target.loggedState = target.state;
+  const [color, label] = STATES[target.state];
+  log(`${target.name}: ${label}`, color === "bad");
+}
+
+function blockedReason(device) {
+  if (!connected) return "chưa kết nối broker";
+  if (gateway.state === "offline") return "gateway đang offline";
+  return {
+    waiting: "chỉ có trạng thái cũ lưu trên broker, đang chờ tin mới",
+    lost: `mất liên lạc, quá ${STALE_S} giây không có tin mới`,
+    offline: "thiết bị đang offline",
+    unknown: "chưa nhận được trạng thái của thiết bị",
+  }[device.state];
+}
 
 function renderState(device) {
-  const online = isOnline(device);
-  const unknown = !connected || device.status === undefined;
-  device.ui.badge.dataset.state = online ? "ok" : unknown ? "" : "bad";
-  device.ui.badge.textContent = online ? "online" : unknown ? "không rõ" : "offline";
-  for (const button of device.ui.controls.querySelectorAll("button")) {
+  updateState(device);
+  const { badge, blocked, controls } = device.ui;
+  [badge.dataset.state, badge.textContent] = STATES[device.state];
+  const online = device.state === "online";
+  blocked.hidden = online || !controls.hasChildNodes();
+  blocked.textContent = online ? "" : `Không gửi được lệnh: ${blockedReason(device)}`;
+  for (const button of controls.querySelectorAll("button")) {
     button.disabled = !online || device.pending.has(button.dataset.cmd);
-    button.title = online ? "" : "Thiết bị không online";
   }
+}
+
+function renderPresence() {
+  const before = gateway.state;
+  updateState(gateway);
+  if (gateway.state !== before || gateway.status === undefined) renderSystem();
+  for (const device of devices.values()) renderState(device);
 }
 
 const formatNumber = (v) => String(Number(v.toPrecision(7)));
@@ -392,7 +436,8 @@ function createCommand(device, cmd, params) {
       invalid.input.focus();
       return;
     }
-    if (!isOnline(device) || device.pending.has(cmd)) return;   // Enter vẫn có thể gọi tới đây
+    renderState(device);        // tính lại ngay lúc gửi, không đợi nhịp cập nhật
+    if (device.state !== "online" || device.pending.has(cmd)) return;   // Enter vẫn có thể gọi tới đây
 
     const payload = JSON.stringify({ dev: device.name, cmd, ...Object.fromEntries(checked.map((i) => [i.name, i.value])) });
     const finish = (state, text) => {
@@ -416,6 +461,8 @@ function createCommand(device, cmd, params) {
 
 /* ---------- khởi động ---------- */
 
+setInterval(renderPresence, 1000);     // quá hạn thì không có tin nào báo, phải tự tính lại
+
 setInterval(() => {      // gộp cập nhật: cảm biến nhanh không làm nghẽn trang
   if (document.hidden) return;
   for (const device of devices.values()) {
@@ -428,6 +475,7 @@ setInterval(() => {      // gộp cập nhật: cảm biến nhanh không làm n
 if (DEMO) {
   $("reconnect").hidden = $("settings").hidden = true;
   showConnection("ok", "Chế độ demo", "dữ liệu giả lập, không kết nối broker");
+  connectedAt -= STALE_S - 10;          // thiết bị chỉ có tin retain: "đang chờ" 10 giây rồi "mất liên lạc"
   const { startDemo } = await import("./demo.js");
   publish = startDemo(onMessage);
 } else {

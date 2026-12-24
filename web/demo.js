@@ -7,6 +7,7 @@ const COMMANDS = {
     backlight: { value: { type: "int", min: 0, max: 1 } },
   },
   "demo-dht": { led: { value: { type: "int", min: 0, max: 1 } } },
+  "demo-oled": { clear: {} },
   "demo-adc": { led: { value: { type: "int", min: 0, max: 1 } } },
 };
 
@@ -25,13 +26,18 @@ const SENSORS = [
 
 /** Bắt đầu giả lập; trả hàm nhận lệnh thay cho publish vào cloud/cmd. */
 export function startDemo(onMessage) {
-  const send = (topic, data) => onMessage(topic, typeof data === "string" ? data : JSON.stringify(data));
+  const send = (topic, data, retained = false) =>
+    onMessage(topic, typeof data === "string" ? data : JSON.stringify(data), retained);
 
-  send("status/gateway", "online");
+  const refresh = () => {                                         // như reader: gửi lại "online" mỗi 20 giây
+    for (const name of ["gateway", "demo-dht", "demo-imu", "demo-lcd"]) send(`status/${name}`, "online");
+  };
+  refresh();
+  setInterval(refresh, 20000);
+  send("status/demo-oled", "online", true);                       // máy Edge đã rớt: chỉ còn tin retain
   send("status/edge/demo-pi", "1");
   send("status/edge/demo-bbb", "0");
-  for (const dev of ["demo-dht", "demo-imu", "demo-lcd"]) send(`status/${dev}`, "online");
-  send("status/demo-adc", "offline");
+  send("status/demo-adc", "offline", true);
   send("meta/commands", COMMANDS);
 
   const now = Date.now() / 1000;

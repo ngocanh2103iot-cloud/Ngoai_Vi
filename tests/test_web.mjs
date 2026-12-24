@@ -1,7 +1,7 @@
 // Chạy: node --test tests/test_web.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkParam, lostBetween, numericFields, parseMeta, Series } from "../web/logic.js";
+import { checkParam, lostBetween, numericFields, parseMeta, presence, Series } from "../web/logic.js";
 
 test("checkParam giống api", () => {
   const int = { type: "int", min: 0, max: 1 }, str = { type: "str", max_len: 3, ascii: true };
@@ -29,6 +29,27 @@ test("parseMeta", () => {
   assert.equal(parseMeta('{"error":"hỏng"}').error, "hỏng");
   for (const bad of ["", "{", "[]", "null", "1"]) assert.ok(parseMeta(bad).error, bad);
   assert.deepEqual(parseMeta('{"error":{"led":{}}}').commands, { error: { led: {} } });
+});
+
+test("presence: tin retain chờ rồi mất liên lạc, tin mới thì online", () => {
+  const T0 = 1000;                                    // lúc trang nối được broker
+  const dev = { status: "online", freshAt: null };    // chỉ có tin retain
+  assert.equal(presence(dev, T0, T0), "waiting");
+  assert.equal(presence(dev, T0, T0 + 60), "waiting");
+  assert.equal(presence(dev, T0, T0 + 60.1), "lost");
+
+  dev.freshAt = T0 + 20;                              // tin mới đầu tiên
+  assert.equal(presence(dev, T0, T0 + 20), "online");
+  assert.equal(presence(dev, T0, T0 + 80), "online");
+  assert.equal(presence(dev, T0, T0 + 80.1), "lost");
+  dev.freshAt = T0 + 90;                              // có tin lại
+  assert.equal(presence(dev, T0, T0 + 91), "online");
+
+  assert.equal(presence(dev, T0 + 500, T0 + 510), "waiting");   // trang nối lại sau khi mất mạng lâu
+  assert.equal(presence({ ...dev, status: "offline" }, T0, T0 + 91), "offline");
+  assert.equal(presence({ status: undefined, freshAt: null }, T0, T0 + 500), "unknown");
+  assert.equal(presence({ status: undefined, freshAt: T0 }, T0, T0 + 1), "online");   // chỉ có sensor/
+  assert.equal(presence({ status: undefined, freshAt: T0 }, T0, T0 + 61), "lost");
 });
 
 test("Series giới hạn bộ nhớ, giữ đủ 5 phút, các cột cùng độ dài", () => {

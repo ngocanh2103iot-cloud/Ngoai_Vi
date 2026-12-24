@@ -7,6 +7,7 @@ Giao thức: docs/protocol.md. Biến môi trường:
   REQUIRE_ESP_GROUP  true (mặc định) = chỉ mở cổng thuộc nhóm esp; false = không kiểm tra
   SCAN_INTERVAL  số giây giữa hai lần quét (mặc định 2)
   OFFLINE_TIMEOUT  số giây không có dòng hợp lệ thì báo offline (mặc định 15)
+  STATUS_REFRESH_S  số giây giữa hai lần gửi lại "online" (mặc định 20)
   BAUD           mặc định 115200
   MQTT_HOST      địa chỉ broker; để trống = chỉ in ra màn hình
   MQTT_PORT      mặc định 1883
@@ -40,6 +41,7 @@ ESP_GID = int(os.getenv("ESP_GID", "2000"))
 REQUIRE_ESP_GROUP = os.getenv("REQUIRE_ESP_GROUP", "true").strip().lower() != "false"
 SCAN_INTERVAL = float(os.getenv("SCAN_INTERVAL", "2"))
 OFFLINE_TIMEOUT = float(os.getenv("OFFLINE_TIMEOUT", "15"))
+STATUS_REFRESH_S = float(os.getenv("STATUS_REFRESH_S", "20"))
 BAUD = int(os.getenv("BAUD", "115200"))
 MQTT_HOST = os.getenv("MQTT_HOST", "")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
@@ -88,6 +90,18 @@ def set_online(link, online):
             link.online = online
             set_status(link.dev, "online" if online else "offline")
             link.log("online" if online else "offline")
+
+
+def refresh_status():
+    """Gửi lại "online" của gateway và mọi thiết bị đang online.
+
+    Tin retain trên Cloud không tự hết hạn: phía xem dựa vào tin mới để biết máy Edge còn nối.
+    """
+    set_status(GATEWAY, "online")
+    with devs_lock:
+        for dev, link in devs.items():
+            if link.online:
+                set_status(dev, "online")
 
 
 def identify(link, data):
@@ -336,9 +350,13 @@ def main():
         scan(links, skipped)
         log(f"Lần quét đầu: được phép {[port_name(p) for p in sorted(links)]}, "
             f"bỏ qua {[port_name(p) for p in sorted(skipped)]}")
+        refreshed = time.monotonic()
         while True:
             time.sleep(SCAN_INTERVAL)
             scan(links, skipped)
+            if time.monotonic() - refreshed >= STATUS_REFRESH_S:
+                refreshed = time.monotonic()
+                refresh_status()
     finally:
         for link in links.values():
             link.close()

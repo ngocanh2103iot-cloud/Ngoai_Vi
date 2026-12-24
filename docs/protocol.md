@@ -69,6 +69,11 @@ Danh sách lệnh: [`api/commands.yaml`](../api/commands.yaml).
 | `cloud/cmd` | Cloud → api | không | lệnh kèm `dev`, chưa kiểm tra |
 | `meta/commands` | api → | có | danh sách lệnh hợp lệ, QoS 1 (bridge đẩy lên Cloud) |
 
+Reader gửi lại `online` (retain) cho `status/gateway` và mọi thiết bị đang online mỗi 20 giây
+(`STATUS_REFRESH_S`). Tin retain trên Cloud không tự mất khi máy Edge rớt mạng, nên phía xem phải phân biệt tin
+retain nhận lúc subscribe với tin mới: quá 60 giây không có tin mới (`status/<dev>` = `online` hoặc
+`sensor/<dev>`) thì coi là mất liên lạc, dù tin retain vẫn là `online`. Dashboard web làm theo quy tắc này.
+
 Khi `status/gateway` là `offline`, các `status/<dev>` có thể đã cũ: coi mọi thiết bị là offline.
 
 ### `meta/commands`

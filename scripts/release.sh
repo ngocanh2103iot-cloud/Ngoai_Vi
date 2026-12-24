@@ -11,14 +11,20 @@ fi
 cd "$(dirname "$0")/.."
 
 # --bootstrap: builder phải chạy thì mới liệt kê đủ kiến trúc
-if ! builder="$(docker buildx inspect --bootstrap)" || [[ "$builder" != *linux/arm64* ]]; then
-  cat >&2 <<'MSG'
-Builder hiện tại không hỗ trợ linux/arm64. Chạy hai lệnh sau rồi thử lại:
-  docker run --privileged --rm tonistiigi/binfmt --install arm64
+builder="$(docker buildx inspect --bootstrap)" || builder=""
+for arch in arm64 arm/v7; do
+  if [[ "$builder" != *linux/$arch* ]]; then
+    cat >&2 <<MSG
+Builder hiện tại không hỗ trợ linux/$arch. Cài bộ giả lập:
+  docker run --privileged --rm tonistiigi/binfmt --install ${arch%/*}
+rồi khởi động lại builder để nó nhận kiến trúc mới, và thử lại:
+  docker buildx stop
+Nếu chưa có builder kiểu docker-container thì tạo:
   docker buildx create --use --name multi
 MSG
-  exit 1
-fi
+    exit 1
+  fi
+done
 
 if ! info="$(docker info 2>/dev/null)" || [[ "$info" != *Username:* ]]; then
   echo "Chưa đăng nhập Docker Hub. Chạy: docker login" >&2
@@ -26,7 +32,7 @@ if ! info="$(docker info 2>/dev/null)" || [[ "$info" != *Username:* ]]; then
 fi
 
 TAG="$ver" docker buildx bake -f docker-compose.yml reader logger api \
-  --set '*.platform=linux/amd64,linux/arm64' --push
+  --set '*.platform=linux/amd64,linux/arm64,linux/arm/v7' --push
 
 cat <<MSG
 

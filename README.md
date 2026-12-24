@@ -64,7 +64,7 @@ docker login
 ./scripts/release.sh 2.3
 ```
 
-Script build `reader`, `logger`, `api` cho amd64 và arm64 rồi đẩy lên Docker Hub
+Script build `reader`, `logger`, `api` cho amd64, arm64 và arm/v7 rồi đẩy lên Docker Hub
 (`glitchyspider4662/ngoaivi-<service>`) dưới cùng một số phiên bản. Mỗi lần phát hành dùng số mới: đẩy lại
 số cũ sẽ ghi đè image và làm mất bản để quay lại.
 
@@ -83,6 +83,46 @@ curl localhost:8000/health               # kiểm tra "version"
 - Chỉ dùng được số phiên bản có đủ cả ba image. Các bản phát hành trước khi có `scripts/release.sh` chỉ có
   image `reader`.
 - Nếu `docker-compose.yml` cũng thay đổi giữa hai phiên bản thì `git pull` trước khi `docker compose pull`.
+
+## Thiết bị ARM 32-bit (BeagleBone)
+
+Cả hệ thống có image `linux/arm/v7`, chạy được trên BeagleBone Green (Cortex-A8). Docker tự chọn đúng kiến trúc
+khi `pull`.
+
+| Service | amd64 | arm64 | arm/v7 | Dung lượng arm/v7 (tải về / trên đĩa) |
+|---|---|---|---|---|
+| `reader` | có | có | có | 46 MB / 206 MB |
+| `logger` | có | có | có | 46 MB / 205 MB |
+| `api` | có | có | có | 56 MB / 240 MB |
+| `mosquitto` | có | có | có (dùng bản arm/v6) | |
+
+Ba image dùng chung lớp nền Python nên tổng dung lượng thật nhỏ hơn cộng dồn.
+
+**Cài Docker** từ gói Debian armhf, trên Debian 13 (trixie) trở lên:
+
+```bash
+sudo apt update
+sudo apt install docker.io docker-cli docker-compose ca-certificates
+sudo usermod -aG docker $USER            # đăng nhập lại để có hiệu lực
+docker compose version
+```
+
+Debian 12 (bookworm) chỉ có `docker-compose` 1.29, không có lệnh `docker compose` mà tài liệu này dùng.
+
+**Giới hạn phần cứng:** RAM 512 MB, eMMC 4 GB.
+
+- Chạy cả hệ điều hành từ thẻ microSD (16 GB trở lên): image, log và `data/sensor.csv` dễ làm đầy eMMC.
+- Sau khi cập nhật, `docker image prune -a` để xóa image cũ. Bản cũ sẽ phải tải lại nếu cần quay lại.
+- Log của Docker mặc định không giới hạn dung lượng; theo dõi bằng `df -h`.
+
+**Không build trên thiết bị.** Build cần nhiều RAM và đĩa hơn mức máy có. Luôn dùng:
+
+```bash
+docker compose pull
+docker compose up -d --no-build
+```
+
+Cấu hình nhóm `esp`, udev và `.env` giống Pi (mục [Cấu hình máy](#cấu-hình-máy)).
 
 ## Nâng cấp từ 1.x (breaking changes)
 

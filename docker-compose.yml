@@ -1,0 +1,67 @@
+services:
+ mosquitto:
+  image: eclipse-mosquitto:2
+  ports: ["127.0.0.1:1883:1883"] 
+  volumes:
+   - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+   - ./mosquitto/bridge.conf:/mosquitto/config/conf.d/bridge.conf:ro
+   - /etc/ssl/certs/ca-certificates.crt:/mosquitto/certs/ca-certificates.crt:ro
+  restart: unless-stopped
+
+ reader:
+  image: glitchyspider4662/ngoaivi-reader:${TAG:-2.6}
+  build:
+   context: ./reader
+   args:
+    APP_VERSION: ${TAG:-2.6}
+  device_cgroup_rules: ['c 188:* rmw', 'c 166:* rmw']   # 188 = ttyUSB, 166 = ttyACM
+  group_add: ["${ESP_GID:-2000}"]                       # nhóm esp trên host
+  environment:
+   - MQTT_HOST=mosquitto
+   - EXTRA_PORTS=${EXTRA_PORTS:-}          # cổng của tools/fake_esp.py khi thử không có ESP
+   - ESP_GID=${ESP_GID:-2000}
+   - REQUIRE_ESP_GROUP=${REQUIRE_ESP_GROUP:-true}
+  volumes:
+   - /dev:/dev                             # thấy cổng cắm nóng; quyền mở do cgroup ở trên giới hạn
+   - /etc/localtime:/etc/localtime:ro
+  depends_on: [mosquitto]
+  restart: unless-stopped
+ 
+ logger:
+  image: glitchyspider4662/ngoaivi-logger:${TAG:-2.6}
+  build:
+   context: ./logger
+   args:
+    APP_VERSION: ${TAG:-2.6}
+  environment:
+   - MQTT_HOST=mosquitto
+  volumes:
+   - ./data:/data                          # file CSV nằm trên Pi, không mất khi xóa container
+   - /etc/localtime:/etc/localtime:ro 
+  depends_on: [mosquitto]
+  restart: unless-stopped
+
+ api:
+  image: glitchyspider4662/ngoaivi-api:${TAG:-2.6}
+  build:
+   context: ./api
+   args:
+    APP_VERSION: ${TAG:-2.6}
+  environment:
+   - MQTT_HOST=mosquitto
+  ports: ["8000:8000"]
+  volumes:
+   - /etc/localtime:/etc/localtime:ro
+  depends_on: [mosquitto]
+  restart: unless-stopped
+
+ # Cho Portainer Server (portainer/) quản lý máy này từ xa. Agent có TOÀN QUYỀN Docker trên máy Edge:
+ # chỉ dùng trong LAN, không mở cổng 9001 ra Internet.
+ portainer-agent:
+  # phải cùng phiên bản với portainer/docker-compose.yml (tests/test_compose.py kiểm tra)
+  image: portainer/agent:${PORTAINER_VERSION:-2.45.6}
+  ports: ["9001:9001"]
+  volumes:
+   - /var/run/docker.sock:/var/run/docker.sock
+   - /var/lib/docker/volumes:/var/lib/docker/volumes
+  restart: unless-stopped

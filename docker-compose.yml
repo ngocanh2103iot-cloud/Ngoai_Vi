@@ -21,6 +21,7 @@ services:
    - EXTRA_PORTS=${EXTRA_PORTS:-}          # cổng của tools/fake_esp.py khi thử không có ESP
    - ESP_GID=${ESP_GID:-2000}
    - REQUIRE_ESP_GROUP=${REQUIRE_ESP_GROUP:-true}
+   - OTA_HOLD_MAX_S=${OTA_HOLD_MAX_S:-300}  # quá hạn mà flasher không trả cổng thì tự lấy lại
   volumes:
    - /dev:/dev                             # thấy cổng cắm nóng; quyền mở do cgroup ở trên giới hạn
    - /etc/localtime:/etc/localtime:ro
@@ -52,6 +53,26 @@ services:
   ports: ["8000:8000"]
   volumes:
    - /etc/localtime:/etc/localtime:ro
+  depends_on: [mosquitto]
+  restart: unless-stopped
+
+ # Nạp firmware ESP. Quyền thiết bị giống hệt reader; chỉ mở cổng mà reader đã nhả (docs/ota.md)
+ flasher:
+  image: glitchyspider4662/ngoaivi-flasher:${TAG:-2.6}
+  build:
+   context: ./flasher
+   args:
+    APP_VERSION: ${TAG:-2.6}
+  device_cgroup_rules: ['c 188:* rmw', 'c 166:* rmw']
+  group_add: ["${ESP_GID:-2000}"]
+  environment:
+   - MQTT_HOST=mosquitto
+   - OTA_CONFIRM_S=${OTA_CONFIRM_S:-30}
+   - OTA_BAUD=${OTA_BAUD:-460800}
+  volumes:
+   - /dev:/dev
+   - /etc/localtime:/etc/localtime:ro
+  stop_grace_period: 10m                   # đang nạp thì chờ xong mới tắt, tránh hỏng firmware trên ESP
   depends_on: [mosquitto]
   restart: unless-stopped
 

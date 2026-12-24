@@ -70,7 +70,7 @@ services:
   environment:
    - MQTT_HOST=mosquitto
    - OTA_CONFIRM_S=${OTA_CONFIRM_S:-30}
-   - OTA_BAUD=${OTA_BAUD:-460800}
+   - FLASH_BAUD=${FLASH_BAUD:-115200}
   volumes:
    - /dev:/dev
    - /etc/localtime:/etc/localtime:ro

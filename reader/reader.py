@@ -196,7 +196,8 @@ class Link(threading.Thread):
 
     def session(self):
         """Mở cổng và đọc tới khi được yêu cầu dừng, gặp lỗi hoặc nhận quá nhiều rác."""
-        with serial.Serial(self.path, BAUD, timeout=1, write_timeout=2) as s:
+        # exclusive: esptool cũng khóa như vậy, nên reader vừa khởi động lại không chen vào lúc flasher đang nạp
+        with serial.Serial(self.path, BAUD, timeout=1, write_timeout=2, exclusive=True) as s:
             self.denied = False
             self.stop.wait(2)  # chờ chip USB và ESP ổn định sau khi cắm
             s.baudrate = 9600  # đổi qua lại để ép driver gửi lại

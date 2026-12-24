@@ -24,7 +24,7 @@ def ota(monkeypatch, tmp_path):
     """MQTT, esptool và cổng giả. ns.log ghi theo thứ tự: tin đã publish và lệnh esptool đã chạy."""
     source = tmp_path / "fw.bin"
     source.write_bytes(FIRMWARE)
-    ns = SimpleNamespace(log=[], held=False, alive=[DEV], chip="ESP32", fail={}, written=[], release=True, left=None)
+    ns = SimpleNamespace(log=[], held=False, alive=[DEV], chip="ESP32", fail={}, written=[], bauds=[], release=True, left=None)
     ns.spec = {"url": source.as_uri(), "sha256": hashlib.sha256(FIRMWARE).hexdigest(), "size": len(FIRMWARE),
                "version": "upload-1"}
 
@@ -59,6 +59,7 @@ def ota(monkeypatch, tmp_path):
         name = next(a for a in cmd if a in ("read-flash", "write-flash", "chip-id"))
         args = cmd[cmd.index(name) + 1:]
         ns.log.append((name, args[:-1]))
+        ns.bauds.append((name, cmd[cmd.index("--baud") + 1]))
         error = ns.fail.get(name, []).pop(0) if ns.fail.get(name) else None
         if error == "timeout":
             raise subprocess.TimeoutExpired(cmd, timeout)
@@ -86,6 +87,7 @@ def ota(monkeypatch, tmp_path):
     monkeypatch.setattr(flasher, "jobs", {})
     monkeypatch.setattr(flasher, "specs", {})
     monkeypatch.setattr(flasher, "RELEASE_WAIT_S", 0.2)
+    monkeypatch.setattr(flasher, "RETRY_WAIT_S", 0)
     monkeypatch.setattr(flasher.mqttc, "publish", publish)
     monkeypatch.setattr(flasher.subprocess, "run", run)
     monkeypatch.setattr(flasher.Job, "reset_esp", lambda job: ns.log.append(("reset", ns.held)))
@@ -130,15 +132,17 @@ def test_bad_download_never_touches_port(ota, change, detail):
 
 
 def test_backup_error_does_not_write(ota):
-    ota.fail = {"read-flash": ["This chip is ESP32-S3, not ESP32"]}
+    ota.fail = {"read-flash": ["Packet content transfer stopped"] * 3}
     ota.go()
-    assert ota.states()[-1] == "failed" and "ESP32-S3" in ota.detail()
+    assert ota.states()[-1] == "failed" and "transfer stopped" in ota.detail() and "3 lần" in ota.detail()
+    assert ota.names().count("read-flash") == 3 and "write-flash" not in ota.names()
+    assert ota.names().count(f"ota/{DEV}/failed") == 1
     assert ota.written == [] and ("reset", True) in ota.log     # chạy lại firmware cũ khi còn giữ cổng
 
 
 @pytest.mark.parametrize("error", ["serial noise", "timeout"])
 def test_write_error_restores_while_holding(ota, error):
-    ota.fail = {"write-flash": [error]}
+    ota.fail = {"write-flash": [error] * 3}
     ota.go()
     assert ota.written == [b"old"] and ota.states()[-1] == "rolled_back"
     assert ota.names().count(f"ota/{DEV}") == 0                 # không cần xin lại cổng
@@ -164,7 +168,7 @@ def test_rollback_without_release_does_not_open_port(ota):
 
 
 def test_restore_error_is_reported(ota):
-    ota.fail = {"write-flash": ["a", "b"]}
+    ota.fail = {"write-flash": ["a"] * 6}
     ota.go()
     assert ota.states()[-1] == "failed" and "nạp bằng dây" in ota.detail()
 
@@ -247,7 +251,7 @@ def test_not_an_image_never_touches_port(ota, data):
 
 
 def test_chip_detection_error_restarts_old_firmware(ota):
-    ota.fail = {"chip-id": ["No serial data received."]}
+    ota.fail = {"chip-id": ["No serial data received."] * 3}
     ota.go()
     assert ota.states()[-1] == "failed" and ("reset", True) in ota.log and ota.written == []
 
@@ -257,3 +261,33 @@ def test_image_chips_match_esptool():
     ids = {getattr(chip, "IMAGE_CHIP_ID", None): name for name, chip in CHIP_DEFS.items()}
     del ids[None]                                               # esp8266
     assert flasher.IMAGE_CHIPS == ids
+
+
+@pytest.mark.parametrize("baud,expected", [(460800, ["460800", "115200", "115200"]), (57600, ["57600"] * 3)])
+def test_retry_lowers_baud(ota, monkeypatch, baud, expected):
+    monkeypatch.setattr(flasher, "FLASH_BAUD", baud)
+    waits = []
+    monkeypatch.setattr(flasher, "RETRY_WAIT_S", 0.01)
+    monkeypatch.setattr(flasher.time, "sleep", waits.append)
+    ota.fail = {name: ["Invalid head of packet (0xFF)"] * 2 for name in ("read-flash", "write-flash")}
+    ota.go()
+    assert ota.states()[-1] == "done" and ota.written == [FIRMWARE]
+    for name in ("read-flash", "write-flash"):
+        assert [b for n, b in ota.bauds if n == name] == expected
+    assert waits == [0.01] * 4
+
+
+def test_retry_stops_when_time_is_up(ota, monkeypatch):
+    monkeypatch.setattr(flasher, "RETRY_WAIT_S", 1000)          # không còn đủ thời gian cho lượt nữa
+    ota.fail = {"read-flash": ["x"]}
+    ota.go()
+    assert ota.names().count("read-flash") == 1 and ota.states()[-1] == "failed" and ota.written == []
+
+
+def test_logs_full_esptool_command(ota, capsys):
+    ota.go()
+    out = capsys.readouterr().out
+    common = f"--port {PORT} --baud 115200 --before default-reset --after hard-reset"
+    assert f"INFO chạy: esptool --chip auto {common} chip-id\n" in out
+    assert f"INFO chạy: esptool --chip esp32 {common} read-flash 0x10000 12288 /" in out
+    assert f"INFO chạy: esptool --chip esp32 {common} write-flash 0x10000 /" in out

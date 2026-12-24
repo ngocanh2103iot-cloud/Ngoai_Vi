@@ -2,7 +2,7 @@
 
 Biến môi trường:
   OTA_CONFIRM_S  số giây chờ cổng vừa nạp gửi một dòng hợp lệ (mặc định 30)
-  OTA_BAUD       tốc độ nạp (mặc định 460800, như PlatformIO dùng cho esp32dev)
+  FLASH_BAUD     tốc độ đọc và ghi flash (mặc định 115200)
   MQTT_HOST, MQTT_PORT
 """
 import hashlib
@@ -10,6 +10,7 @@ import json
 import os
 import queue
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -27,7 +28,10 @@ import serial
 MQTT_HOST = os.getenv("MQTT_HOST", "mosquitto")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 OTA_CONFIRM_S = float(os.getenv("OTA_CONFIRM_S", "30"))
-OTA_BAUD = os.getenv("OTA_BAUD", "460800")
+FLASH_BAUD = int(os.getenv("FLASH_BAUD", "115200"))
+SAFE_BAUD = 115200    # từ lượt thử thứ hai không chạy nhanh hơn mức này
+ATTEMPTS = 3          # số lượt cho mỗi lệnh esptool
+RETRY_WAIT_S = 2
 RELEASE_WAIT_S = 20   # chờ reader nhả cổng: một nhịp quét (2 s) + đóng cổng (tối đa 5 s) + dự phòng
 MARGIN_S = 10         # xong trước hạn của reader ngần này giây, để không bao giờ hai bên cùng mở cổng
 MIN_FLASH_S = 120     # còn ít hơn thì không bắt đầu ghi: phải đủ cho cả ghi lẫn khôi phục
@@ -112,11 +116,25 @@ class Job(threading.Thread):
         return self.deadline - time.monotonic()
 
     def esptool(self, *args, timeout):
+        """Chạy esptool, lỗi thì thử lại; timeout là tổng thời gian cho mọi lượt."""
+        end = time.monotonic() + timeout
+        for attempt in range(1, ATTEMPTS + 1):
+            baud = FLASH_BAUD if attempt == 1 else min(FLASH_BAUD, SAFE_BAUD)
+            try:
+                return self.run_esptool(baud, *args, timeout=end - time.monotonic())
+            except OtaError as e:
+                log(f"[{self.dev}] lượt {attempt}/{ATTEMPTS} @{baud} lỗi: {e}")
+                if attempt == ATTEMPTS or end - time.monotonic() <= RETRY_WAIT_S:
+                    raise OtaError(f"{e} (đã thử {attempt} lần)") from None
+            time.sleep(RETRY_WAIT_S)
+
+    def run_esptool(self, baud, *args, timeout):
         assert self.holding, "cổng chưa được reader nhả"
-        cmd = [sys.executable, "-m", "esptool", "--chip", self.chip or "auto", "--port", self.port, "--baud", OTA_BAUD,
+        cmd = ["esptool", "--chip", self.chip or "auto", "--port", self.port, "--baud", str(baud),
                "--before", "default-reset", "--after", "hard-reset", *map(str, args)]
+        log(f"[{self.dev}] INFO chạy: {shlex.join(cmd)}")
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(timeout, 0))
+            r = subprocess.run([sys.executable, "-m", *cmd], capture_output=True, text=True, timeout=max(timeout, 0))
         except subprocess.TimeoutExpired:
             raise OtaError(f"esptool {args[0]} quá {timeout:.0f}s") from None
         if r.returncode:
@@ -271,7 +289,7 @@ def on_message(client, userdata, msg):
 
 
 def main():
-    log(f"flasher phiên bản {os.getenv('APP_VERSION', 'dev')}, OTA_CONFIRM_S={OTA_CONFIRM_S:g}")
+    log(f"flasher phiên bản {os.getenv('APP_VERSION', 'dev')}, OTA_CONFIRM_S={OTA_CONFIRM_S:g}, FLASH_BAUD={FLASH_BAUD}")
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
     signal.signal(signal.SIGINT, lambda *_: stopping.set())
     mqttc.on_connect = on_connect

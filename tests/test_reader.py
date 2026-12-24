@@ -1,4 +1,5 @@
 import errno
+import fcntl
 import json
 import os
 import time
@@ -316,3 +317,33 @@ def test_first_valid_line_after_flashing_is_reported_once(published, monkeypatch
     link.handle_line(line)
     assert alive() == [{"port": U1, "dev": name}]
     assert not any(p[0] == "status/esp-old" for p in published)     # tên cũ giữ nguyên offline từ lúc nhả cổng
+
+
+def test_held_port_is_never_opened(ports, published, monkeypatch):
+    """Trong lúc nhả, vòng quét chỉ liệt kê và stat; không mở bằng pyserial hay os.open."""
+    ports.gids.update({U0: 2000, U1: 2000})
+    monkeypatch.setattr(reader, "held", {U1: ("esp-1", "x", time.monotonic() + 300)})
+    opened = []
+    monkeypatch.setattr(reader.Link, "session", lambda link: (reader.serial.Serial(link.path), link.stop.wait()))
+    monkeypatch.setattr(reader.serial, "Serial", opened.append)
+    real_open = os.open
+    monkeypatch.setattr(os, "open", lambda path, *a, **k: (opened.append(path), real_open(path, *a, **k))[1])
+    for _ in range(5):
+        reader.handle_ota(ports.links)
+        ports.scan()
+    wait_for(lambda: U0 in opened)
+    assert U1 not in opened and U1 not in ports.links
+
+
+def test_port_locked_by_esptool_is_not_used(published):
+    """Reader khởi động lại giữa lúc nạp thì quên cổng đang nhả: khóa của esptool phải chặn nó."""
+    master, slave = os.openpty()
+    try:
+        fcntl.flock(slave, fcntl.LOCK_EX | fcntl.LOCK_NB)      # như esptool: pyserial exclusive=True
+        link = reader.Link(os.ttyname(slave))
+        with pytest.raises(reader.serial.SerialException, match="exclusively lock"):
+            link.session()
+        assert link.ser is None
+    finally:
+        os.close(master)
+        os.close(slave)

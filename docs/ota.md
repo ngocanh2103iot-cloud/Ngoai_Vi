@@ -61,7 +61,9 @@ Rollback tự động chỉ phát hiện firmware im lặng. Bản mới vẫn g
 - Firmware phải gửi ít nhất một dòng JSON trong 30 giây sau khi nạp, nếu không sẽ bị coi là lỗi và quay lại bản cũ. Ví dụ
   Blink không gửi gì thì không nạp được bằng cách này.
 - Board dùng bảng phân vùng riêng mà ứng dụng không nằm ở `0x10000` thì phải nạp bằng dây.
-- Hạ `OTA_BAUD` còn `115200` thì sao lưu file gần 2 MB không kịp thời gian giữ cổng: báo `failed`, chưa ghi gì.
+- Tốc độ đọc và ghi flash là `FLASH_BAUD` trong `.env`, mặc định `115200`. Ở tốc độ này đọc 1 MB mất khoảng 90 giây, nên
+  file trên khoảng 1 MB có thể không kịp thời gian giữ cổng (`OTA_HOLD_MAX_S`, 300 giây): báo `failed`, chưa ghi gì. Dây tốt
+  thì đặt `460800`.
 - Nhiều máy Edge chung một broker đều nhận các gói, chỉ máy có thiết bị đó mới ghép và nạp.
 - Chỉ ghi phần ứng dụng: ESP32 ở `0x10000`, ESP8266 ở `0x0`. Không ghi bootloader và bảng phân vùng, nên đổi bảng phân
   vùng phải nạp bằng dây.
@@ -71,6 +73,27 @@ Rollback tự động chỉ phát hiện firmware im lặng. Bản mới vẫn g
 - Máy Edge mất điện đúng lúc đang ghi: firmware trên ESP hỏng và bản sao lưu cũng mất, phải cắm tay.
 - Board phải có mạch tự reset qua DTR/RTS (đa số board ESP32 DevKit có).
 - `flasher` không chạy thì reader giữ cổng đóng tới 300 giây (`OTA_HOLD_MAX_S`) rồi mới tự lấy lại.
+
+## Khi đường truyền lỗi
+
+Mỗi lệnh esptool (hỏi chip, sao lưu, ghi) được thử tối đa 3 lần, nghỉ 2 giây giữa các lần. Từ lần thứ hai dùng `115200` nếu
+`FLASH_BAUD` cao hơn. Hết lượt ở bước hỏi chip hoặc sao lưu: `failed`, **không ghi gì**, trả cổng cho reader. Hết lượt ở bước
+ghi: nạp lại bản sao lưu.
+
+`Packet content transfer stopped`, `Corrupt data`, `Invalid head of packet` đều là mất hoặc hỏng byte trên đường USB. Log của
+flasher có nguyên lệnh đã chạy, để chạy lại bằng tay trong lúc reader dừng (sẽ khởi động lại ESP, chỉ đọc):
+
+```bash
+docker compose logs flasher | grep "INFO chạy"
+docker compose stop reader
+docker compose exec flasher python -m esptool --chip esp32 --port /dev/ttyUSB0 --baud 115200 \
+  --before default-reset --after hard-reset read-flash 0x10000 0x42000 /tmp/t.bin
+docker compose start reader
+sudo dmesg | grep -i cp210x
+```
+
+`dmesg` báo `failed to get comm status: -121` nghĩa là chính chip USB không trả lời máy chủ. Giảm tốc độ hay thử lại không chắc
+cứu được: kiểm tra dây, hub, nguồn và board.
 
 ## Rủi ro
 

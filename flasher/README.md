@@ -8,10 +8,10 @@ cổng. Cách dùng: [docs/ota.md](../docs/ota.md). Topic và trình tự: [docs
 | Biến | Mặc định | |
 |---|---|---|
 | `OTA_CONFIRM_S` | `30` | giây chờ cổng vừa nạp gửi dòng JSON hợp lệ đầu tiên, quá thì nạp lại bản cũ |
-| `OTA_BAUD` | `460800` | tốc độ nạp; dây dài hoặc chip USB kém thì giảm còn `115200` |
+| `FLASH_BAUD` | `115200` | tốc độ đọc và ghi flash; dây tốt thì tăng lên `460800` cho file lớn |
 | `MQTT_HOST`, `MQTT_PORT` | `mosquitto`, `1883` | |
 
-Đặt `OTA_CONFIRM_S`, `OTA_BAUD` trong `.env`.
+Đặt `OTA_CONFIRM_S`, `FLASH_BAUD` trong `.env`.
 
 ## Quyền
 
@@ -22,6 +22,7 @@ Giống hệt reader: `group_add` nhóm `esp`, cgroup 188 và 166, mount `/dev`,
 
 - Chỉ dùng `read-flash` và `write-flash` trên đúng vùng sẽ ghi, không `erase-flash`. `write-flash` tự so lại hash.
 - Hỏi chip đang cắm bằng `chip-id` trước, rồi chọn offset theo chip và dùng `--chip` đó cho các lệnh sau.
+- Mỗi lệnh esptool thử tối đa 3 lần trong cùng một ngân sách thời gian, từ lần hai không quá `115200`. Log ghi đủ tham số.
 - Luôn đọc header của file trước khi ghi: byte đầu `0xE9` và mã chip phải khớp. ESP8266 không có mã chip, nhận ra qua địa
   chỉ nạp của đoạn đầu tiên.
 - Xác nhận theo cổng, không theo tên: firmware mới có thể dùng `dev` khác. Reader báo `ota/<dev>/alive` vì chỉ reader thấy

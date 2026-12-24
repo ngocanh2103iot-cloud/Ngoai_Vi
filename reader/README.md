@@ -78,7 +78,9 @@ Máy chưa cấu hình nhóm `esp`: `REQUIRE_ESP_GROUP=false` chỉ tắt kiểm
 
 Nhận `ota/<dev>` thì ở nhịp quét kế tiếp reader đóng cổng, đợi đóng xong mới báo `ota/<dev>/released`, và không mở lại
 cho tới khi có `ota/<dev>/done` hoặc `ota/<dev>/failed`. Mở lại rồi thì dòng hợp lệ đầu tiên của cổng, dù mang tên nào,
-được báo một lần qua `ota/<dev>/alive`. Các cổng khác không bị ảnh hưởng. Trình tự đầy đủ:
+được báo một lần qua `ota/<dev>/alive`. Các cổng khác không bị ảnh hưởng.
+Trong lúc nhả, vòng quét vẫn liệt kê và `stat` đường dẫn cổng nhưng không mở. Cổng luôn được mở với khóa `exclusive` như
+esptool, nên reader khởi động lại giữa chừng cũng không mở chen vào lúc esptool đang chạy. Trình tự đầy đủ:
 [docs/protocol.md](../docs/protocol.md#ota-cập-nhật-firmware).
 
 ## Chạy thử
